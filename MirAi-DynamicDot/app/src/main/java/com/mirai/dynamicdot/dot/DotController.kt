@@ -1,0 +1,1731 @@
+package com.mirai.dynamicdot.dot
+
+import android.app.ActivityManager
+import android.app.ActivityOptions
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.content.ComponentCallbacks
+import android.content.ComponentName
+import android.content.Context
+import android.content.res.Configuration
+import android.database.ContentObserver
+import com.mirai.dynamicdot.glass.BackdropGrabber
+import com.mirai.dynamicdot.glass.GlassSettings
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.text.TextUtils
+import android.view.ContextThemeWrapper
+import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.widget.Chronometer
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import de.robv.android.xposed.XposedHelpers
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Mesures de l'écran : position de la caméra, barre d'état, tailles de la pilule. */
+class Geometry(ctx: Context, wm: WindowManager) {
+    private val density = ctx.resources.displayMetrics.density
+    fun dp(v: Float) = (v * density).roundToInt()
+
+    private val metrics = wm.maximumWindowMetrics
+    private val realW = metrics.bounds.width()
+    private val realH = metrics.bounds.height()
+    val landscape = realW > realH
+
+    private val statusBarH = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+        .let { if (it > 0) ctx.resources.getDimensionPixelSize(it) else dp(24f) }
+
+    /**
+     * Côté de la caméra quand le téléphone est en paysage : -1 à gauche, 1 à droite, 0 sinon.
+     * Le Dot se pose alors sur la caméra, couché le long du bord (pilule tournée de 90°).
+     */
+    val side: Int
+    /** Largeur « portrait » de référence : le bord le long duquel le Dot s'étend (largeur, ou hauteur en paysage). */
+    val screenW: Int
+
+    /**
+     * Trou de caméra (A52), en coordonnées « portrait » : x le long du bord, y depuis le bord.
+     * Null sur un écran sans encoche (S7). On prend la forme exacte du trou : le rectangle
+     * d'encoche fourni par Android descend souvent depuis le bord de l'écran et serait trop grand.
+     */
+    val cutout: Rect?
+
+    init {
+        val dc = if (forceNoCutout()) null else metrics.windowInsets.displayCutout
+        fun holeOf(box: Rect): Rect {
+            val path = dc?.cutoutPath?.let { p -> RectF().also { p.computeBounds(it, true) } }
+            val r = path?.takeIf { !it.isEmpty && RectF(box).contains(it.centerX(), it.centerY()) }
+                ?.let { Rect(it.left.toInt(), it.top.toInt(), ceil(it.right).toInt(), ceil(it.bottom).toInt()) } ?: box
+            // Le tracé commence souvent par « M 0,0 » (le bord de l'écran) : un trou rond est en fait un carré
+            // collé au côté opposé au bord. On garde ce carré.
+            return when {
+                r.height() > r.width() * 1.15f -> Rect(r.left, r.bottom - r.width(), r.right, r.bottom)
+                r.width() > r.height() * 1.15f && box.left == 0 -> Rect(r.right - r.height(), r.top, r.right, r.bottom)
+                r.width() > r.height() * 1.15f -> Rect(r.left, r.top, r.left + r.height(), r.bottom)
+                else -> r
+            }
+        }
+        val top = dc?.boundingRectTop?.takeIf { !it.isEmpty }
+        val left = dc?.boundingRectLeft?.takeIf { !it.isEmpty }
+        val right = dc?.boundingRectRight?.takeIf { !it.isEmpty }
+        when {
+            top != null -> {
+                side = 0; screenW = realW
+                cutout = holeOf(top).takeIf { abs(it.centerX() - realW / 2) < realW * 0.15f }
+            }
+            left != null -> {
+                // contenu tourné de -90° : le haut « portrait » est le bord gauche, x portrait = H - y
+                side = -1; screenW = realH
+                val h = holeOf(left)
+                cutout = Rect(realH - h.bottom, h.left, realH - h.top, h.right).takeIf { abs(it.centerX() - realH / 2) < realH * 0.15f }
+            }
+            right != null -> {
+                // contenu tourné de +90° : le haut « portrait » est le bord droit, x portrait = y
+                side = 1; screenW = realH
+                val h = holeOf(right)
+                cutout = Rect(h.top, realW - h.right, h.bottom, realW - h.left).takeIf { abs(it.centerX() - realH / 2) < realH * 0.15f }
+            }
+            else -> { side = 0; screenW = realW; cutout = null }
+        }
+    }
+
+    val centerX = cutout?.centerX() ?: (screenW / 2)
+    val xOffset = centerX - screenW / 2
+
+    /** Au repos, sur un écran à caméra : un disque noir de la taille du trou, caché sous la caméra (mais touchable). */
+    /** Au repos, comme sur iOS : une petite pilule toujours visible (autour de la caméra s'il y en a une). */
+    val idleH get() = compactH
+    val idleW get() = max(dp(96f), (cutout?.width() ?: 0) + dp(56f))
+    /**
+     * Hauteur qui couvre l'anneau noir que One UI dessine autour de la caméra avant (≈ trou + 13 dp de chaque côté).
+     * La pilule part alors du bord de l'écran (haut = 0) pour rester centrée sur la caméra.
+     */
+    val ringH get() = cutout?.let { max(it.centerY() * 2, it.centerY() + it.width() / 2 + dp(13f)) } ?: compactH
+
+    /** Actif : la pilule épouse la caméra, bord à bord (juste un liseré autour du trou). */
+    /** Même épaisseur sur tous les téléphones (≈ celle de l'A52), sauf si la caméra est plus grosse. */
+    val compactH = max(dp(33f), (cutout?.height() ?: 0) + dp(4f))
+    val compactW = cutout?.let { max(dp(196f), it.width() + dp(150f)) } ?: dp(176f)
+
+    /** Haut de la pilule, en pixels depuis le haut de l'écran. */
+    val top = cutout?.let { max(0, it.top - (compactH - it.height()) / 2) } ?: max(dp(2f), (statusBarH - compactH) / 2)
+
+    val expW = min(screenW - dp(20f), dp(372f))
+
+    /** Marge haute du contenu déplié : sous la caméra s'il y en a une. */
+    val contentTop = cutout?.let { it.bottom - top + dp(6f) } ?: dp(14f)
+
+    private companion object {
+        /** Test : `setprop persist.mirai.dot.nocutout 1` simule un écran sans encoche (S7). */
+        fun forceNoCutout(): Boolean = try {
+            XposedHelpers.callStaticMethod(
+                Class.forName("android.os.SystemProperties"), "getBoolean", "persist.mirai.dot.nocutout", false
+            ) as Boolean
+        } catch (t: Throwable) { false }
+    }
+}
+
+/**
+ * Le Dynamic Dot. Tourne dans le processus SystemUI : fenêtre système,
+ * écoute des notifications, état et rendu.
+ */
+class DotController(private val app: Application) {
+
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var ctx: Context
+    private lateinit var wm: WindowManager
+    private lateinit var geo: Geometry
+    private lateinit var pill: PillView
+    /** Racine de la fenêtre : contient la pilule, tournée de 90° quand la caméra est sur le côté (paysage). */
+    private lateinit var host: android.widget.FrameLayout
+    private lateinit var lp: WindowManager.LayoutParams
+    private var listener: DotListener? = null
+
+    // État vivant
+    private var media: MediaInfo? = null
+    private var mediaKey: String? = null
+    private var mediaContent: PendingIntent? = null
+    private var mediaController: MediaController? = null
+    private var pausedAt = 0L
+    private var call: CallInfo? = null
+    private var timer: TimerInfo? = null
+    private var alert: AlertInfo? = null
+    private var userExpanded = false
+    private val seen = HashMap<String, String>()
+
+    // Animations reprises des vidéos MirAi
+    private enum class Act { CALL, TIMER, MEDIA }
+    private var focus: Act? = null          // activité choisie en touchant la bulle
+    private var currentSec: Act? = null
+    private var secEq: EqView? = null
+    private var auth: AuthView.Phase? = null
+    private var authView: AuthView? = null
+    private lateinit var soma: SomaGlow
+    private lateinit var panels: com.mirai.dynamicdot.panels.PanelManager
+    private val barFit = StatusBarFit()
+    private var renderSeq = 0
+    private var fullscreen = false
+
+    /** L'app au premier plan demande (ou non) la barre d'état : appelé par l'accroche sur CommandQueue. */
+    fun onStatusBarRequested(visible: Boolean) = main.post {
+        val full = !visible
+        if (full != fullscreen) { fullscreen = full; log("Dot : plein écran=$full"); updateFullscreen() }
+    }
+
+    /** En plein écran, le Dot ne reste visible que pour un appel ou une alerte. */
+    private fun updateFullscreen() {
+        // l'écran verrouillé cache aussi la barre d'état : le Dot y reste (cadenas, Face ID)
+        // caméra avant utilisée : One UI noircit le tour de la caméra, le Dot reste par-dessus (avec le point vert)
+        // l'accueil One UI cache la barre d'état en paysage : ce n'est pas du plein écran, le Dot reste
+        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
+        pill.animate().cancel()
+        pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
+        lp.flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (host.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
+    }
+
+    // Fenêtre de taille fixe : la redimensionner pendant une animation décalait la pilule
+    // (réallocation de la surface). La zone tactile, elle, suit la pilule image par image.
+    private var regionOk = false
+    private var touchRegionOk = false
+    private val shape = Rect()
+    private var lastTouch = Rect(-1, -1, -1, -1)
+
+    // Ce qui est affiché
+    private var mode = Mode.IDLE
+    private var signature = ""
+    private var playBtn: ImageView? = null
+    private val eqViews = ArrayList<EqView>()
+    private var previewText: TextView? = null
+
+    // Verre liquide
+    private var glass = GlassSettings()
+    private var screenOn = true
+    private val grabber = BackdropGrabber(onFrame = { bmp, rect -> pill.setBackdrop(bmp, rect) })
+    private val io = Handler(android.os.HandlerThread("MiraiDotSettings").apply { start() }.looper)
+
+    private fun dp(v: Number) = geo.dp(v.toFloat())
+
+    // ---------------------------------------------------------------- démarrage
+
+    fun start() {
+        instance = this
+        val display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val windowCtx = app.createDisplayContext(display).createWindowContext(WINDOW_TYPE, null)
+        ctx = ContextThemeWrapper(windowCtx, android.R.style.Theme_DeviceDefault)
+        wm = windowCtx.getSystemService(WindowManager::class.java)
+        AudioLevels.context = app
+        geo = Geometry(ctx, wm)
+        pill = PillView(ctx, geo, this)
+        host = object : android.widget.FrameLayout(ctx) {
+            // Toucher ailleurs que sur le Dot déplié : Android prévient la racine de la fenêtre, pas la pilule
+            override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+                if (e.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) { onOutsideTouch(); return true }
+                return super.dispatchTouchEvent(e)
+            }
+        }.apply { clipChildren = false }
+        host.addView(pill, android.widget.FrameLayout.LayoutParams(-1, -1))
+
+        lp = WindowManager.LayoutParams(
+            1, 1, WINDOW_TYPE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            title = "MirAiDynamicDot"
+            forceHardware(this)
+        }
+        pill.snapTo(geo.idleW, geo.idleH, geo.idleH / 2f)
+        sizeWindow(geo.idleW.toFloat(), geo.idleH.toFloat(), touchable = false)
+        wm.addView(host, lp)
+        pill.onShape = { r -> shape.set(r); pushTouchRegion() }
+        // Seule la pilule reçoit les touches : la fenêtre, large comme l'écran, laisse passer le reste (volet One UI…)
+        host.post { installTouchRegion() }
+        pill.visibility = View.VISIBLE
+
+        // SystemUI ne reçoit pas toujours onConfigurationChanged à la rotation : on suit l'écran lui-même
+        var lastRotation = display.rotation
+        app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(id: Int) {}
+            override fun onDisplayRemoved(id: Int) {}
+            override fun onDisplayChanged(id: Int) {
+                if (id != Display.DEFAULT_DISPLAY) return
+                val r = display.rotation
+                if (r != lastRotation) { lastRotation = r; main.postDelayed({ relayout() }, 120) }
+            }
+        }, main)
+        app.registerComponentCallbacks(object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                main.post { relayout() }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {}
+        })
+
+        log("Dot ajouté (encoche : ${geo.cutout}, largeur écran : ${geo.screenW}px)")
+        soma = SomaGlow(ctx, wm, WINDOW_TYPE)
+        val sbh = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+            .let { if (it > 0) ctx.resources.getDimensionPixelSize(it) else dp(28) }
+        panels = com.mirai.dynamicdot.panels.PanelManager(ctx, wm, WINDOW_TYPE, sbh + dp(16))
+        registerListener()
+        watchTasks()
+        watchClosing()
+        watchFrontCamera()
+        watchGlassSettings()
+        watchScreen()
+        watchControl()
+    }
+
+    // ---------------------------------------------------------------- déverrouillage
+
+    private val authEnd = Runnable { auth = null; render() }
+
+    private fun setAuth(p: AuthView.Phase?, thenMs: Long = 0, next: (() -> Unit)? = null) {
+        auth = p
+        main.removeCallbacks(authEnd)
+        authSteps.forEach { main.removeCallbacks(it) }
+        authSteps.clear()
+        if (next != null) Runnable { next() }.also { authSteps += it; main.postDelayed(it, scaled(thenMs)) }
+        render()
+    }
+    private val authSteps = ArrayList<Runnable>()
+
+    /** Visage scanné tant que l'écran verrouillé est affiché (6 s au plus). */
+    /** Appelé quand le système lance la reconnaissance faciale (accroche sur FaceManager / Samsung). */
+    // Samsung lance la recherche de visage avant même l'annonce « écran allumé » : on ne l'attend pas
+    fun onFaceAuth() = main.post {
+        if (auth == AuthView.Phase.FAIL || auth == AuthView.Phase.OK) return@post
+        // Samsung lance la recherche pendant que l'écran s'allume encore : jouée tout de suite, l'animation
+        // d'agrandissement se faisait écran éteint et la pilule « sautait » d'un coup à sa grande taille.
+        // On attend que l'écran soit vraiment affiché pour l'agrandir sous les yeux.
+        facePending = true
+        main.removeCallbacks(pendingFace)
+        if (screenOn) main.postDelayed(pendingFace, (250 - (SystemClock.uptimeMillis() - screenOnAt)).coerceAtLeast(0))
+        // sinon : lancé par l'événement « écran allumé »
+    }
+    private var screenOnAt = 0L
+    private var facePending = false
+    private val pendingFace = Runnable { if (screenOn && facePending) { facePending = false; if (auth == null) authScan() } }
+
+    /** Visage refusé : le Dot secoue la tête, puis reprend la recherche si le système réessaie. */
+    fun onFaceFail() = main.postDelayed({ faceFailNow() }, 180)
+
+    private fun faceFailNow() {
+        // le code ou l'empreinte vient d'ouvrir le téléphone : Samsung annule la recherche (erreur), ce n'est pas un échec
+        val km = app.getSystemService(android.app.KeyguardManager::class.java)
+        if (!km.isKeyguardLocked || unlockingAt > SystemClock.uptimeMillis() - 1500) return
+        if (auth == null || auth == AuthView.Phase.OK) return
+        setAuth(AuthView.Phase.FAIL, 1100) { setAuth(null) }
+        pill.shake()
+    }
+
+    private var unlockingAt = 0L
+
+    private var frontCam = false
+
+    /** Caméra avant ouverte par une app : petit point vert dans le Dot (comme le témoin d'iOS). */
+    private fun watchFrontCamera() {
+        try {
+            val cm = app.getSystemService(android.hardware.camera2.CameraManager::class.java)
+            val fronts = cm.cameraIdList.filter {
+                cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
+            }.toSet()
+            val busy = HashSet<String>()
+            cm.registerAvailabilityCallback(object : android.hardware.camera2.CameraManager.AvailabilityCallback() {
+                override fun onCameraUnavailable(id: String) { if (id in fronts) { busy += id; update() } }
+                override fun onCameraAvailable(id: String) { if (busy.remove(id)) update() }
+                private fun update() {
+                    val on = busy.isNotEmpty()
+                    if (on != frontCam) { frontCam = on; log("Dot : caméra avant ${if (on) "utilisée" else "libre"}"); render(); updateFullscreen() }
+                }
+            }, main)
+        } catch (t: Throwable) { log("caméra avant non suivie : $t") }
+    }
+
+    private var lockView: LockView? = null
+    private var faceOkAt = 0L
+
+    /** Visage reconnu par le système (accroche) : le déverrouillage qui suit est « par visage ». */
+    fun onFaceSuccess() = main.post {
+        faceOkAt = SystemClock.uptimeMillis()
+        // One UI peut rester sur l'écran verrouillé après le visage (il faut glisser) : on montre la réussite tout de suite
+        if (auth != null && auth != AuthView.Phase.OK && auth != AuthView.Phase.LOAD) {
+            faceShownAt = faceOkAt
+            main.postDelayed({ lockView?.open() }, scaled(380))
+            setAuth(AuthView.Phase.LOAD, 380) {
+                setAuth(AuthView.Phase.OK, 950) { lockOpened = true; setAuth(null) }
+            }
+        }
+    }
+    private var faceShownAt = 0L
+    /** Visage reconnu mais écran encore verrouillé (il faut glisser) : le cadenas reste ouvert. */
+    private var lockOpened = false
+
+    /** Déverrouillé : animation du visage seulement si c'est lui qui a ouvert ; le cadenas s'ouvre dans tous les cas. */
+    private fun onUnlocked() {
+        unlockingAt = SystemClock.uptimeMillis()
+        val byFace = SystemClock.uptimeMillis() - faceOkAt < 4000
+        if (faceShownAt > 0 && SystemClock.uptimeMillis() - faceShownAt < 120_000) {
+            // la réussite a déjà été montrée au moment du visage : on déverrouille simplement
+            faceShownAt = 0; lockOpened = false; setAuth(null); setLocked(false); return
+        }
+        if (byFace && auth != null) {
+            locked = false // le rendu suivant (chargement, coche) ne cache plus les activités
+            main.postDelayed({ lockView?.open() }, scaled(380))
+            authSuccess()
+        } else {
+            // code ou empreinte : pas de coche du visage. Le Dot revient au cadenas puis il s'ouvre.
+            val wasScanning = auth != null
+            auth = null
+            main.removeCallbacks(authEnd); authSteps.forEach { main.removeCallbacks(it) }; authSteps.clear()
+            if (wasScanning) render()
+            main.postDelayed({
+                val lv = lockView
+                if (lv != null && lv.isAttachedToWindow && mode == Mode.IDLE) lv.open { main.postDelayed({ setLocked(false) }, 150) }
+                else setLocked(false)
+            }, if (wasScanning) 520L else 0L)
+        }
+    }
+
+    private var aodView: LockView? = null
+
+    /**
+     * Always On Display : le Dot (fenêtre à part) est masqué par le système pendant l'AOD, qui est dessiné
+     * dans la fenêtre du volet. On y pose le cadenas, exactement à sa place dans le Dot.
+     */
+    private fun aodLock(show: Boolean) {
+        val root = shadeRoot?.get() as? android.view.ViewGroup
+        if (!show || root == null || !locked) { aodView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }; aodView = null; return }
+        if (aodView?.parent === root) return
+        val size = dp(19)
+        val loc = IntArray(2); root.getLocationOnScreen(loc)
+        val right = geo.centerX + geo.idleW / 2 - dp(11)
+        val cy = geo.top + geo.compactH / 2
+        val v = LockView(ctx)
+        val lpA = android.widget.FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START).apply {
+            leftMargin = right - size - loc[0]; topMargin = cy - size / 2 - loc[1]
+        }
+        try { root.addView(v, lpA); v.elevation = 100f; v.bringToFront(); aodView = v } catch (t: Throwable) { log("cadenas AOD impossible : $t") }
+    }
+
+    private fun setLocked(l: Boolean) {
+        if (l == locked) return
+        locked = l
+        render()
+        if (fullscreen || !l) updateFullscreen()
+    }
+
+    private fun authScan() {
+        setAuth(AuthView.Phase.SCAN, 6000) { setAuth(null) }
+    }
+
+    /** Déverrouillé : chargement bref, coche verte, puis retour au point. */
+    private fun authSuccess() {
+        setAuth(AuthView.Phase.LOAD, 380) {
+            setAuth(AuthView.Phase.OK, 950) { setAuth(null) }
+        }
+    }
+
+    /** Séquence complète de la vidéo, pour les tests. */
+    private fun authDemo() {
+        setAuth(AuthView.Phase.SCAN, 1800) { authSuccess() }
+    }
+
+    // ---------------------------------------------------------------- commandes (app MirAi, futur Sōma)
+
+    private fun watchControl() {
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                when (i.getStringExtra("what")) {
+                    "unlock" -> authDemo()
+                    "dump_ui" -> com.mirai.dynamicdot.glass.SystemGlassHooks.dumpAll()
+                    "open_notifications" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS)
+                    "open_controls" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.CONTROLS)
+                    "close_panel" -> panels.close()
+                    "soma" -> {
+                        main.removeCallbacks(somaOff)
+                        if (i.getBooleanExtra("on", true)) {
+                            soma.show()
+                            val s = i.getIntExtra("seconds", 0)
+                            if (s > 0) main.postDelayed(somaOff, scaled(s * 1000L))
+                        } else soma.hide()
+                    }
+                }
+            }
+        }, android.content.IntentFilter(ACTION_CONTROL), PERMISSION_CONTROL, null, Context.RECEIVER_EXPORTED)
+    }
+
+    private val somaOff = Runnable { soma.hide() }
+
+    // ---------------------------------------------------------------- verre liquide
+
+    private fun watchGlassSettings() {
+        loadGlass(preview = false)
+        try {
+            app.contentResolver.registerContentObserver(GlassSettings.URI, false, object : ContentObserver(main) {
+                override fun onChange(selfChange: Boolean) { loadGlass(preview = true) }
+            })
+        } catch (t: Throwable) {
+            log("réglages du verre non suivis : $t")
+        }
+    }
+
+    /** Lit les réglages hors du fil principal (l'app peut devoir démarrer). */
+    private fun loadGlass(preview: Boolean) = io.post {
+        val s = GlassSettings.query(app)
+        main.post {
+            glass = s
+            com.mirai.dynamicdot.glass.SystemGlass.update(s)
+            // One UI : on garde les volets Samsung (seulement habillés de verre liquide), pas les panneaux MirAi
+            // Les volets d'origine restent (LineageOS et One UI) : ils reçoivent seulement le verre liquide
+            val wantPanels = false
+            if (wantPanels != panels.enabled) {
+                panels.setEnabled(wantPanels)
+                // La bande de geste vient d'être posée : on remet le Dot au-dessus d'elle
+                if (wantPanels && pill.isAttachedToWindow) { wm.removeViewImmediate(host); wm.addView(host, lp) }
+            }
+            // Le Dot reste noir : le verre liquide habille le reste de l'interface système
+            pill.glass = GlassSettings(enabled = false)
+            pill.setFillNow(1f)
+            updateCapture()
+            log("verre liquide : $s")
+        }
+    }
+
+    private fun showGlassPreview(s: GlassSettings) {
+        val text = if (!s.enabled) "Désactivé" else "Transparence ${s.transparency} %, flou ${s.blur}"
+        val icon = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.ELECTRIC, Palette.LILAC))
+        alert = AlertInfo(PREVIEW_KEY, icon, true, "Verre liquide", text, null)
+        main.removeCallbacks(alertEnd)
+        main.postDelayed(alertEnd, scaled(3000))
+        render()
+    }
+
+    private fun watchScreen() {
+        val filter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            addAction(android.content.Intent.ACTION_SCREEN_ON)
+            addAction(android.content.Intent.ACTION_USER_PRESENT)
+        }
+        val km = app.getSystemService(android.app.KeyguardManager::class.java)
+        // État verrouillé suivi en direct (Android 13+) ; sinon via les événements d'écran ci-dessous
+        locked = km.isKeyguardLocked
+        try { km.addKeyguardLockedStateListener(app.mainExecutor) { l -> if (l) setLocked(true) } } catch (t: Throwable) { log("verrouillage non suivi en direct : $t") }
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                when (i.action) {
+                    android.content.Intent.ACTION_SCREEN_ON -> {
+                        screenOn = true
+                        screenOnAt = SystemClock.uptimeMillis()
+                        if (facePending) { main.removeCallbacks(pendingFace); main.postDelayed(pendingFace, 250) }
+                        aodLock(false)
+                        setLocked(km.isKeyguardLocked)
+                        // L'animation de visage ne joue que quand le système cherche vraiment un visage (onFaceAuth)
+                    }
+                    android.content.Intent.ACTION_SCREEN_OFF -> {
+                        screenOn = false; rimSampler.stop(); setAuth(null); soma.hide(); panels.close(immediate = true)
+                        lockOpened = false; faceShownAt = 0
+                        main.removeCallbacks(pendingFace); facePending = false
+                        main.postDelayed({ aodLock(true) }, 900)
+                        main.postDelayed({ setLocked(km.isKeyguardLocked) }, 700)
+                    }
+                    android.content.Intent.ACTION_USER_PRESENT -> onUnlocked()
+                }
+                updateCapture()
+            }
+        }, filter, Context.RECEIVER_EXPORTED)
+    }
+
+    /** Capture le fond seulement quand le verre est réellement visible. */
+    // Contour : seulement quand le fond derrière le Dot est presque noir (sinon le noir du Dot se suffit)
+    @Volatile private var darkBehind = false
+    private val rimSampler = BackdropGrabber(scale = 0.08f, frameMs = 1500L, onFrame = { bmp, _ ->
+        io.post {
+            val dark = try {
+                val sw = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                var sum = 0.0; var n = 0
+                val px = IntArray(sw.width * sw.height); sw.getPixels(px, 0, sw.width, 0, 0, sw.width, sh(sw))
+                for (c in px) { sum += 0.2126 * (c shr 16 and 255) + 0.7152 * (c shr 8 and 255) + 0.0722 * (c and 255); n++ }
+                n > 0 && sum / n < 34.0
+            } catch (t: Throwable) { false }
+            main.post { if (dark != darkBehind) { darkBehind = dark; pill.setRim(rimFor(mode)) } }
+        }
+    })
+    private fun sh(b: android.graphics.Bitmap) = b.height
+
+    private fun updateRimSampler() {
+        if (!::pill.isInitialized) return
+        if (mode == Mode.IDLE || !screenOn || geo.side != 0 || !pill.isAttachedToWindow) { rimSampler.stop(); return }
+        val m = dp(14)
+        val half = (pill.pw / 2f).toInt() + m
+        val r = Rect(geo.centerX - half, 0, geo.centerX + half, geo.top + pill.ph.toInt() + m)
+        r.intersect(0, 0, geo.screenW, Int.MAX_VALUE)
+        rimSampler.start(pill, r)
+    }
+
+    private fun updateCapture() {
+        updateRimSampler()
+        val needed = DOT_GLASS && glass.enabled && screenOn && pill.visibility == View.VISIBLE &&
+            (mode != Mode.IDLE || glass.glassWhenIdle)
+        if (!needed || !pill.isAttachedToWindow) {
+            grabber.stop()
+            pill.setBackdrop(null, null)
+            return
+        }
+        // Fenêtre (centrée en haut) + marge pour que le flou ait du contenu sur les bords
+        val margin = dp(28)
+        val left = geo.screenW / 2 + geo.xOffset - lp.width / 2
+        val r = Rect(left - margin, 0, left + lp.width + margin, lp.height + margin)
+        r.intersect(0, 0, geo.screenW, Int.MAX_VALUE)
+        grabber.start(pill, r)
+    }
+
+    // ---------------------------------------------------------------- zone tactile
+
+    private var insetsListener: Any? = null
+    private var insetsLogged = false
+
+    /**
+     * Déclare à Android que seule la pilule (et sa bulle) reçoit les touches : API interne que
+     * SystemUI utilise pour ses propres fenêtres. Si elle manque, on garde l'ancien fonctionnement.
+     */
+    private fun installTouchRegion() {
+        try {
+            val iface = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
+            val listener = java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, m, args ->
+                if (m.name == "onComputeInternalInsets") {
+                    if (!insetsLogged) { insetsLogged = true; log("Dot : zone tactile demandée par Android (${effectiveTouch()})") }
+                    val info = args[0]
+                    XposedHelpers.callMethod(info, "setTouchableInsets", 3) // TOUCHABLE_INSETS_REGION
+                    val reg = XposedHelpers.getObjectField(info, "touchableRegion") as android.graphics.Region
+                    reg.set(effectiveTouch())
+                }
+                null
+            }
+            XposedHelpers.callMethod(host.viewTreeObserver, "addOnComputeInternalInsetsListener", listener)
+            insetsListener = listener
+            touchRegionOk = true
+            if (FIXED_WINDOW) { regionOk = true; relayoutFixedWindow() }
+            log("Dot : zone tactile limitée à la pilule")
+        } catch (t: Throwable) {
+            regionOk = false; touchRegionOk = false
+            log("Dot : zone tactile indisponible, fenêtre redimensionnée comme avant ($t)")
+        }
+    }
+
+    /** Zone qui reçoit les touches : la pilule, sauf au repos (le point ne sert que s'il a une activité écartée). */
+    private fun effectiveTouch(): Rect {
+        // La pilule peut être tournée (caméra sur le côté) : on ramène sa forme dans les coordonnées de la fenêtre
+        val f = RectF(shape)
+        pill.matrix.mapRect(f)
+        f.offset(pill.left.toFloat(), pill.top.toFloat())
+        return Rect(f.left.toInt(), f.top.toInt(), ceil(f.right).toInt(), ceil(f.bottom).toInt())
+    }
+
+    private fun pushTouchRegion() {
+        if (!touchRegionOk) return
+        val e = effectiveTouch()
+        if (e == lastTouch) return
+        lastTouch = Rect(e)
+        pill.requestLayout() // force Android à relire la zone tactile
+    }
+
+    private fun relayoutFixedWindow() {
+        sizeWindow(0f, 0f, true)
+    }
+
+    private fun relayout() {
+        geo = Geometry(ctx, wm)
+        log("Dot : orientation ${if (geo.landscape) "paysage" else "portrait"}, caméra côté ${geo.side}, trou ${geo.cutout}, encoche brute ${wm.maximumWindowMetrics.windowInsets.displayCutout}")
+        pill.geo = geo
+        signature = "" // force la reconstruction
+        if (mode == Mode.IDLE) {
+            pill.snapTo(geo.idleW, geo.idleH, geo.idleH / 2f)
+            sizeWindow(geo.idleW.toFloat(), geo.idleH.toFloat(), false)
+        }
+        render()
+    }
+
+    private fun registerListener(attempt: Int = 0) {
+        try {
+            val l = DotListener(this)
+            val user = try {
+                XposedHelpers.callStaticMethod(ActivityManager::class.java, "getCurrentUser") as Int
+            } catch (t: Throwable) { 0 }
+            // API système utilisée par SystemUI elle-même : pas besoin que
+            // l'utilisateur autorise l'accès aux notifications.
+            XposedHelpers.callMethod(
+                l, "registerAsSystemService",
+                app, ComponentName(app.packageName, DotListener::class.java.name), user
+            )
+            listener = l
+            log("écoute des notifications active (utilisateur $user)")
+        } catch (t: Throwable) {
+            log("écoute des notifications impossible (essai $attempt) : $t")
+            if (attempt < 5) main.postDelayed({ registerListener(attempt + 1) }, 3000)
+        }
+    }
+
+    // ---------------------------------------------------------------- notifications
+
+    fun onConnected(l: NotificationListenerService) = main.post {
+        try {
+            val ranking = l.currentRanking
+            com.mirai.dynamicdot.panels.NotificationHub.listener = l
+            com.mirai.dynamicdot.panels.NotificationHub.reset(l.activeNotifications?.toList().orEmpty())
+            l.activeNotifications?.forEach { handle(it, ranking, initial = true) }
+        } catch (t: Throwable) {
+            log("lecture initiale impossible : $t")
+        }
+        render()
+    }
+
+    fun onPosted(sbn: StatusBarNotification, map: NotificationListenerService.RankingMap?) = main.post {
+        com.mirai.dynamicdot.panels.NotificationHub.post(sbn)
+        try { handle(sbn, map, initial = false) } catch (t: Throwable) { log("notification ignorée : $t") }
+        render()
+    }
+
+    fun onRemoved(sbn: StatusBarNotification) = main.post {
+        val k = sbn.key
+        com.mirai.dynamicdot.panels.NotificationHub.remove(k)
+        seen.remove(k)
+        if (call?.key == k) call = null
+        if (timer?.key == k) timer = null
+        if (alert?.key == k) alert = null
+        if (mediaKey == k) clearMedia()
+        render()
+    }
+
+    private fun handle(sbn: StatusBarNotification, map: NotificationListenerService.RankingMap?, initial: Boolean) {
+        val n = sbn.notification ?: return
+        val pkg = sbn.packageName
+        if (pkg == "android" || pkg == app.packageName) return
+        val ex = n.extras
+        val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))
+            ?.toString().orEmpty()
+        val token = ex.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+        val template = ex.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        val isCall = n.category == Notification.CATEGORY_CALL || template.endsWith("\$CallStyle")
+        val ongoing = n.flags and Notification.FLAG_ONGOING_EVENT != 0
+
+        when {
+            token != null -> onMedia(sbn, token)
+            isCall -> onCall(sbn, title)
+            ongoing && ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) -> onTimer(sbn, title)
+            initial -> seen[sbn.key] = title + "\u0000" + text
+            else -> maybeAlert(sbn, map, title, text)
+        }
+    }
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = refreshMedia(null)
+        override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMedia(null)
+        override fun onSessionDestroyed() { clearMedia(); render() }
+    }
+
+    private fun onMedia(sbn: StatusBarNotification, token: MediaSession.Token) {
+        if (mediaController?.sessionToken != token) {
+            mediaController?.unregisterCallback(mediaCallback)
+            mediaController = MediaController(app, token).also { it.registerCallback(mediaCallback, main); actPkg[Act.MEDIA] = it.packageName }
+            media = null
+        }
+        mediaKey = sbn.key
+        mediaContent = sbn.notification.contentIntent
+        refreshMedia(sbn.notification, renderNow = false)
+    }
+
+    private fun refreshMedia(n: Notification?, renderNow: Boolean = true) {
+        val c = mediaController ?: return
+        val md = c.metadata
+        val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: n?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: media?.title.orEmpty()
+        val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: n?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: media?.artist.orEmpty()
+        val art: Bitmap? = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            ?: n?.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull()
+            ?: media?.art
+        val state = c.playbackState?.state
+        val playing = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+        if (!playing && media?.playing != false) pausedAt = SystemClock.uptimeMillis()
+        val st = c.playbackState
+        media = MediaInfo(
+            title, artist, art, playing,
+            position = st?.position ?: 0, duration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0,
+            posTime = st?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(), speed = st?.playbackSpeed ?: 1f,
+        )
+        main.removeCallbacks(mediaFade)
+        if (!playing) main.postDelayed(mediaFade, PAUSED_VISIBLE_MS + 50)
+        if (renderNow) render()
+    }
+
+    private val mediaFade = Runnable { render() }
+
+    private fun clearMedia() {
+        mediaController?.unregisterCallback(mediaCallback)
+        mediaController = null
+        media = null
+        mediaKey = null
+        mediaContent = null
+    }
+
+    private fun mediaVisible(): Boolean {
+        val m = media ?: return false
+        if (m.title.isBlank()) return false
+        return m.playing || SystemClock.uptimeMillis() - pausedAt < PAUSED_VISIBLE_MS
+    }
+
+    private fun onCall(sbn: StatusBarNotification, title: String) {
+        val n = sbn.notification
+        val ex = n.extras
+        val type = ex.getInt("android.callType", 0) // 1 entrant, 2 en cours, 3 filtrage
+        val person = ex.getParcelable("android.callPerson", Person::class.java)
+        val answer = ex.getParcelable("android.answerIntent", PendingIntent::class.java) ?: findAction(n, ANSWER_WORDS)
+        val decline = ex.getParcelable("android.declineIntent", PendingIntent::class.java) ?: findAction(n, DECLINE_WORDS)
+        val hangUp = ex.getParcelable("android.hangUpIntent", PendingIntent::class.java) ?: findAction(n, HANG_UP_WORDS)
+        val chrono = ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
+        val incoming = type == 1 || (type == 0 && answer != null && !chrono)
+        actPkg[Act.CALL] = sbn.packageName
+        call = CallInfo(
+            key = sbn.key,
+            name = person?.name?.toString()?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Appel" },
+            incoming = incoming,
+            whenMs = n.`when`,
+            showTimer = chrono || type == 2,
+            answer = answer,
+            decline = decline ?: hangUp,
+            hangUp = hangUp ?: decline,
+            content = n.contentIntent,
+        )
+        if (!incoming) userExpanded = false
+    }
+
+    private fun onTimer(sbn: StatusBarNotification, title: String) {
+        val n = sbn.notification
+        actPkg[Act.TIMER] = sbn.packageName
+        timer = TimerInfo(
+            key = sbn.key,
+            label = title.ifBlank { appLabel(sbn.packageName) },
+            whenMs = n.`when`,
+            countDown = n.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN),
+            content = n.contentIntent,
+            actions = n.actions.orEmpty().take(2).mapNotNull { a ->
+                val t = a.title?.toString() ?: return@mapNotNull null
+                val pi = a.actionIntent ?: return@mapNotNull null
+                t to pi
+            },
+        )
+    }
+
+    private fun maybeAlert(
+        sbn: StatusBarNotification, map: NotificationListenerService.RankingMap?, title: String, text: String,
+    ) {
+        val n = sbn.notification
+        val sig = title + "\u0000" + text
+        val previous = seen.put(sbn.key, sig)
+        if (previous == sig) return
+        if (previous != null && n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0) return
+        val skipFlags = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY
+        if (n.flags and skipFlags != 0) return
+        if (n.category in QUIET_CATEGORIES) return
+        if (title.isBlank()) return
+        if (map != null) {
+            val r = NotificationListenerService.Ranking()
+            if (map.getRanking(sbn.key, r)) {
+                if (r.importance < NotificationManager.IMPORTANCE_DEFAULT) return
+                if (!r.matchesInterruptionFilter() || r.isSuspended) return
+            }
+        }
+        val large = n.getLargeIcon()?.loadDrawable(app)
+        val icon: Drawable? = large ?: n.smallIcon?.loadDrawable(app)?.mutate()?.also { it.setTint(Color.WHITE) }
+        alert = AlertInfo(sbn.key, icon, large != null, title, text, n.contentIntent)
+        main.removeCallbacks(alertEnd)
+        main.postDelayed(alertEnd, scaled(ALERT_MS))
+    }
+
+    private val alertEnd = Runnable { alert = null; render() }
+
+    private fun findAction(n: Notification, words: List<String>): PendingIntent? =
+        n.actions?.firstOrNull { a ->
+            val t = a.title?.toString()?.lowercase().orEmpty()
+            words.any { t.contains(it) }
+        }?.actionIntent
+
+    private fun appLabel(pkg: String) = try {
+        app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
+    } catch (t: Throwable) { pkg }
+
+    // ---------------------------------------------------------------- gestes
+
+    fun onTap() {
+        when {
+            // Point au repos avec une activité écartée : on la remet
+            mode == Mode.IDLE && hasDismissed() -> dismissed.clear()
+            // Toucher une activité : on ouvre l'app correspondante (rester appuyé déplie le Dot)
+            mode.compact -> {
+                val pi = when (mode) {
+                    Mode.COMPACT_MEDIA -> mediaContent
+                    Mode.COMPACT_TIMER -> timer?.content
+                    Mode.COMPACT_CALL -> call?.content
+                    else -> null
+                }
+                if (pi != null) { launchFromDot(pi); return } else { userExpanded = true; bumpCollapse() }
+            }
+            mode == Mode.ALERT -> { alert?.content?.let(::fire); alert = null }
+            mode == Mode.EXP_CALL_IN -> call?.content?.let(::fire)
+            mode == Mode.EXP_MEDIA -> { mediaContent?.let(::fire); userExpanded = false }
+            mode == Mode.EXP_TIMER -> { timer?.content?.let(::fire); userExpanded = false }
+            mode == Mode.EXP_CALL -> { call?.content?.let(::fire); userExpanded = false }
+            else -> return
+        }
+        render()
+    }
+
+    fun onLongPress() {
+        if (mode.compact) { userExpanded = true; bumpCollapse(); render() }
+    }
+
+    /** Le Dot réagit à l'appui : il gonfle doucement s'il peut se déplier (activité), sinon juste un petit rebond. */
+    fun canExpand(): Boolean = mode.compact
+
+    // Glisser vers le bas sur le Dot : le centre de notifications suit le doigt
+    fun panelDragStart(): Boolean {
+        if (!panels.enabled) return false
+        panels.beginDrag(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS); return true
+    }
+    fun panelDragMove(dy: Float) { if (panels.enabled) panels.dragOpen(dy) }
+    fun panelDragEnd(vy: Float) { if (panels.enabled) panels.endDrag(vy) }
+
+    // ---------------------------------------------------------------- repli au doigt
+
+    /** Glisser vers le haut sur le Dot déplié : il se replie en suivant le doigt. Faux si rien à suivre. */
+    fun collapseDragStart(): Boolean {
+        if (!mode.expanded || mode == Mode.EXP_CALL_IN) { onSwipeUp(); return false }
+        main.removeCallbacks(collapse)
+        val a = alert; val u = userExpanded; val f = focus
+        alert = null; userExpanded = false; focus = null
+        val m2 = decide()
+        alert = a; userExpanded = u; focus = f
+        val (w2, h2) = sizeOf(m2)
+        pill.beginCollapseDrag(w2, h2, radiusOf(m2, h2))
+        boostRefresh(1500)
+        return true
+    }
+
+    fun collapseDragMove(up: Float) {
+        // un peu de résistance au début, puis la forme suit franchement
+        val p = (up / dp(150)).coerceIn(0f, 1.2f)
+        pill.dragCollapse(p)
+    }
+
+    fun collapseDragEnd(vy: Float) {
+        if (pill.dragProgress > 0.33f || vy < -700f) {
+            alert = null; userExpanded = false; focus = null
+            render() // repart de la forme actuelle : le ressort termine le mouvement
+        } else {
+            pill.cancelCollapseDrag()
+            if (userExpanded) bumpCollapse()
+        }
+    }
+
+    // ---------------------------------------------------------------- fréquence d'affichage
+
+    private val maxRefresh: Float by lazy {
+        try { app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).supportedModes.maxOf { it.refreshRate } }
+        catch (t: Throwable) { 60f }
+    }
+    private val refreshOff = Runnable { setRefresh(0f) }
+
+    /** Pendant une animation, demande la fréquence maximale de l'écran (60, 90, 120 Hz…) pour qu'elle reste fluide. */
+    fun boostRefresh(ms: Long) {
+        if (maxRefresh <= 61f) return
+        setRefresh(maxRefresh)
+        main.removeCallbacks(refreshOff)
+        main.postDelayed(refreshOff, ms)
+    }
+
+    private fun setRefresh(hz: Float) {
+        if (!::host.isInitialized || !host.isAttachedToWindow || lp.preferredRefreshRate == hz) return
+        lp.preferredRefreshRate = hz
+        try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
+    }
+
+    /** Toucher ailleurs que sur le Dot déplié : il se réduit (sauf appel entrant, qui attend une réponse). */
+    fun onOutsideTouch() {
+        if (!mode.expanded || mode == Mode.EXP_CALL_IN) return
+        main.post { alert = null; userExpanded = false; focus = null; render() }
+    }
+
+    /** Glisser sur le côté : écarte le Dot replié (comme sur iOS), ou le replie s'il est déplié. */
+    fun onSwipeSide() = onSwipeUp()
+
+    fun onSwipeUp() {
+        if (mode == Mode.EXP_CALL_IN) return
+        // Dot replié : on le met de côté tant que son activité ne change pas (morceau, minuteur, appel)
+        if (mode.compact && !userExpanded) { dismissCurrent(); return }
+        alert = null
+        userExpanded = false
+        focus = null
+        render()
+    }
+
+    /** Toucher la bulle : on déplie l'activité qu'elle représente. */
+    fun onSecondaryTap() {
+        focus = currentSec ?: return
+        userExpanded = true
+        bumpCollapse()
+        render()
+    }
+
+    private val collapse = Runnable { userExpanded = false; focus = null; render() }
+    private fun bumpCollapse() {
+        main.removeCallbacks(collapse)
+        main.postDelayed(collapse, scaled(EXPANDED_MS))
+    }
+
+    private val launcher by lazy { LaunchOverlay(ctx, wm, WINDOW_TYPE) }
+    private val launchThread by lazy { Handler(android.os.HandlerThread("MiraiLaunch").apply { start() }.looper) }
+
+    /** Ouvre l'app d'une activité : elle « sort » du Dot (forme qui grandit jusqu'à l'écran). */
+    private fun launchFromDot(pi: PendingIntent) {
+        val loc = IntArray(2); pill.getLocationOnScreen(loc)
+        val f = RectF(shape); pill.matrix.mapRect(f); f.offset(loc[0].toFloat(), loc[1].toFloat())
+        if (f.isEmpty) { fire(pi); return }
+        val icon = try { app.packageManager.getApplicationIcon(pi.creatorPackage ?: "") } catch (_: Throwable) { null }
+        // lancement hors du fil principal : l'appel au système bloquait une image de l'animation
+        launcher.play(f, icon) { launchThread.post { fire(pi) } }
+    }
+
+    private fun fire(pi: PendingIntent) {
+        try {
+            // L'app sort du Dot pour remplir l'écran (comme depuis le Dynamic Island)
+            val opts = try {
+                val sr = Rect(shape).takeIf { !it.isEmpty } ?: Rect(0, 0, pill.width, pill.height)
+                ActivityOptions.makeClipRevealAnimation(pill, sr.left, sr.top, sr.width(), sr.height())
+            } catch (t: Throwable) { ActivityOptions.makeBasic() }
+            if (Build.VERSION.SDK_INT >= 34) {
+                opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            }
+            pi.send(app, 0, null, null, null, null, opts.toBundle())
+        } catch (t: Throwable) {
+            log("action impossible : $t")
+        }
+    }
+
+    // ---------------------------------------------------------------- rendu
+
+    /** Activités mises de côté par un glissement, avec l'état où elles étaient : elles reviennent si cet état change. */
+    private val dismissed = HashMap<Act, String>()
+
+    private fun actState(a: Act) = when (a) {
+        Act.CALL -> "${call?.key}"
+        Act.TIMER -> "${timer?.key}|${timer?.whenMs}"
+        Act.MEDIA -> "${media?.title}|${media?.artist}|${media?.playing}"
+    }
+
+    private fun dismissCurrent() {
+        val a = primaryAct() ?: return
+        dismissed[a] = actState(a)
+        userExpanded = false; focus = null
+        render()
+    }
+
+    private fun rawActivities(): List<Act> = buildList {
+        if (call != null && call?.incoming != true) add(Act.CALL)
+        if (timer != null) add(Act.TIMER)
+        if (mediaVisible()) add(Act.MEDIA)
+    }
+
+    /**
+     * Activités en cours, de la plus importante à la moins importante, sans celles qu'on a écartées,
+     * sans celle de l'app ouverte (inutile de la montrer deux fois), et rien quand l'écran est verrouillé.
+     */
+    private fun activities(): List<Act> =
+        if (locked || isCamera(foreground)) emptyList() else rawActivities().filter { dismissed[it] != actState(it) && actPkg[it] != foreground }
+
+    private val actPkg = HashMap<Act, String>()
+    @Volatile private var foreground = ""
+    private var locked = false
+
+    /** App au premier plan (accroche sur CommandQueue) : son activité quitte le Dot tant qu'elle est ouverte. */
+    fun onForegroundApp(pkg: String?, early: Boolean = false) = main.post {
+        val p = pkg.orEmpty()
+        if (p == foreground) return@post
+        val prev = foreground
+        if (prev.isNotEmpty() && prev != homePkg) { leftApp = prev; leftAt = System.currentTimeMillis() }
+        foreground = p
+        if (fullscreen) updateFullscreen()
+        publishCloseTarget()
+        main.removeCallbacks(shooter); main.removeCallbacks(homeShooter)
+        // (captures pour l'animation vers le Dot coupées : Android et One UI préviennent trop tard)
+        // on quitte l'app d'une activité en cours : sa fenêtre rentre dans le Dot (avec rebond)
+        val act = actPkg.entries.firstOrNull { it.value == prev }?.key
+        if (act != null && screenOn && !locked && prev.isNotEmpty() && act in activities() && !isCamera(p)) {
+            // Comme sur iOS (vidéo de référence, 1:31) : l'app se referme d'abord (animation du launcher),
+            // puis le Dot « reprend » l'activité en gonflant avec un rebond franc.
+            main.removeCallbacks(returnRender)
+            // Le launcher a déjà prévenu au début de la fermeture (animation vers le Dot jouée) : rien à refaire.
+            // Sinon (prévenu tard), juste le rebond du Dot — rejouer l'image de l'app la ferait « réapparaître ».
+            if (SystemClock.uptimeMillis() - closeAnimAt > 1500) returnRender.run()
+        } else render()
+    }
+
+    /**
+     * App au premier plan dès le début de la transition (la barre d'état ne le dit qu'une fois l'animation finie) :
+     * écouteur de tâches de SystemUI, comme celui qu'utilise le launcher.
+     */
+    private fun watchTasks() {
+        try {
+            val l = object : android.app.TaskStackListener() {
+                override fun onTaskMovedToFront(taskInfo: android.app.ActivityManager.RunningTaskInfo) {
+                    val pkg = taskInfo.topActivity?.packageName ?: taskInfo.baseActivity?.packageName ?: return
+                    onForegroundApp(pkg, early = true)
+                }
+                // One UI ne signale pas toujours le retour à l'accueil par onTaskMovedToFront : on relit la tâche du dessus
+                override fun onTaskStackChanged() {
+                    val pkg = try {
+                        app.getSystemService(android.app.ActivityManager::class.java).getRunningTasks(1).firstOrNull()?.topActivity?.packageName
+                    } catch (_: Throwable) { null } ?: return
+                    onForegroundApp(pkg, early = true)
+                }
+            }
+            val atm = XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityTaskManager"), "getService")
+            XposedHelpers.callMethod(atm, "registerTaskStackListener", l)
+            log("tâches : suivi des apps au premier plan actif")
+        } catch (t: Throwable) { log("tâches : non suivies ($t)") }
+    }
+
+    private var lastTarget = ""
+    private var leftApp = ""
+    private var leftAt = 0L
+
+    /** Pour le launcher : apps dont l'activité est dans le Dot, et la forme qu'elle prendra (cible de fermeture). */
+    private fun publishCloseTarget() {
+        val pkgs = rawActivities().filter { dismissed[it] != actState(it) }.mapNotNull { actPkg[it] }.distinct()
+        val compact = if (geo.side == 0) {
+            val w = geo.compactW; val h = geo.compactH
+            "${geo.centerX - w / 2},${geo.top},${geo.centerX + w / 2},${geo.top + h}"
+        } else ""
+        // 3e champ : l'app au premier plan (c'est elle qui se fermera ; le launcher, lui, voit déjà l'accueil)
+        // 4e champ : l'app quittée juste avant (si Android a déjà annoncé l'accueil quand le launcher anime)
+        val v = if (pkgs.isEmpty() || compact.isEmpty() || locked) "" else
+            pkgs.joinToString(",") + ";" + compact + ";" + foreground + ";" + leftApp + "," + leftAt
+        if (v == lastTarget) return
+        lastTarget = v
+        io.post { try { android.provider.Settings.Global.putString(app.contentResolver, com.mirai.dynamicdot.hook.CloseToDot.KEY, v) } catch (t: Throwable) { log("cible du launcher non publiée : $t") } }
+    }
+
+    private var closeAnimAt = 0L
+
+    /** Signal du launcher (début de la fermeture d'une app à activité) : elle rentre dans le Dot. */
+    private fun watchClosing() {
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                val pkg = i.getStringExtra("pkg") ?: return
+                if (!screenOn || locked || geo.side != 0) return
+                closeAnimAt = SystemClock.uptimeMillis()
+                closeIntoDot(pkg)
+            }
+        }, android.content.IntentFilter(com.mirai.dynamicdot.hook.CloseToDot.ACTION_CLOSING), null, main, Context.RECEIVER_EXPORTED)
+    }
+
+    private val returnRender = Runnable { pill.bouncyNext = true; render() }
+    private val shotGrabber by lazy { BackdropGrabber(scale = 0.35f, frameMs = 1000L) { _, _ -> } }
+    private var appShot: android.graphics.Bitmap? = null
+    private var homeShot: android.graphics.Bitmap? = null
+    private val homePkg: String by lazy {
+        try { app.packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName.orEmpty() } catch (_: Throwable) { "" }
+    }
+    /** Écran d'accueil posé : on en garde une image (fond de l'animation de retour vers le Dot). */
+    private val homeShooter = Runnable {
+        if (foreground != homePkg || !screenOn || locked) return@Runnable
+        val screen = wm.maximumWindowMetrics.bounds
+        shotGrabber.captureOnce(pill, Rect(screen)) { b -> if (b != null && foreground == homePkg) homeShot = b }
+    }
+    private var appShotPkg = ""
+    private var appShotAt = 0L
+
+    /** Tant qu'on est dans l'app d'une activité : une petite image de l'écran par seconde (pour l'animation de retour). */
+    private val shooter = object : Runnable {
+        override fun run() {
+            val pkg = foreground
+            if (!screenOn || locked || pkg.isEmpty() || pkg !in actPkg.values) return
+            val screen = wm.maximumWindowMetrics.bounds
+            shotGrabber.captureOnce(pill, Rect(screen)) { b ->
+                if (b != null && foreground == pkg) { appShot = b; appShotPkg = pkg; appShotAt = SystemClock.uptimeMillis() }
+            }
+            main.postDelayed(this, 900)
+        }
+    }
+
+    private fun closeIntoDot(pkg: String) {
+        if (geo.side != 0) { returnRender.run(); return }
+        // cible : la forme finale du Dot (il est en train de passer à l'activité)
+        val (w, h) = sizeOf(mode)
+        val f = RectF(geo.centerX - w / 2f, geo.top.toFloat(), geo.centerX + w / 2f, geo.top + h.toFloat())
+        val icon = try { app.packageManager.getApplicationIcon(pkg) } catch (_: Throwable) { null }
+        // image de l'app au moment où on la quitte (le launcher commence tout juste à la refermer)
+        val screen = wm.maximumWindowMetrics.bounds
+        // Android ne prévient qu'une fois l'app déjà refermée : on utilise la dernière image prise pendant qu'elle était ouverte
+        val shot = appShot?.takeIf { appShotPkg == pkg && SystemClock.uptimeMillis() - appShotAt < 2500 }
+        appShot = null
+        val home = homeShot
+        launcher.closeInto(f, icon, shot, home) { returnRender.run() }
+    }
+
+    /** Appareil photo au premier plan : pas d'activité dans le Dot (il ne gêne pas la visée). */
+    private fun isCamera(pkg: String) = pkg.contains("camera", true) || pkg.contains("aperture", true) || pkg == "org.codeaurora.snapcam"
+
+    /** Il reste une activité écartée : un toucher sur le point la fait revenir. */
+    private fun hasDismissed() = !locked && rawActivities().any { dismissed[it] == actState(it) }
+
+    private fun primaryAct(): Act? = activities().let { a -> focus?.takeIf { it in a } ?: a.firstOrNull() }
+
+    private fun secondaryAct(): Act? { val p = primaryAct(); return activities().firstOrNull { it != p } }
+
+    private fun decide(): Mode {
+        call?.let { if (it.incoming) return Mode.EXP_CALL_IN }
+        if (auth != null) return Mode.AUTH
+        if (alert != null) return Mode.ALERT
+        val top = when (primaryAct()) {
+            Act.CALL -> Mode.COMPACT_CALL
+            Act.TIMER -> Mode.COMPACT_TIMER
+            Act.MEDIA -> Mode.COMPACT_MEDIA
+            null -> null
+        }
+        if (top == null) { userExpanded = false; focus = null; return Mode.IDLE }
+        if (!userExpanded) return top
+        return when (top) {
+            Mode.COMPACT_CALL -> Mode.EXP_CALL
+            Mode.COMPACT_TIMER -> Mode.EXP_TIMER
+            else -> Mode.EXP_MEDIA
+        }
+    }
+
+    private fun signatureOf(m: Mode): String = if (m == Mode.ALERT && alert?.key == PREVIEW_KEY) "preview" else when (m) {
+        Mode.IDLE -> "idle|$locked|$frontCam|$lockOpened"
+        Mode.AUTH -> "auth"
+        Mode.COMPACT_MEDIA, Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}|${media?.art != null}"
+        Mode.COMPACT_TIMER, Mode.EXP_TIMER -> "$m|${timer?.key}|${timer?.whenMs}|${timer?.label}|${timer?.actions?.map { it.first }}"
+        Mode.COMPACT_CALL, Mode.EXP_CALL, Mode.EXP_CALL_IN -> "$m|${call?.name}|${call?.whenMs}|${call?.showTimer}"
+        Mode.ALERT -> "$m|${alert?.key}|${alert?.title}|${alert?.text}"
+    }
+
+    private fun sizeOf(m: Mode): Pair<Int, Int> = when (m) {
+        // caméra avant : One UI dessine un anneau noir autour d'elle, le Dot grandit pour le couvrir
+        Mode.IDLE -> if (ringMode(m)) geo.idleW to geo.ringH else geo.idleW to geo.idleH
+        Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
+        Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL -> geo.compactW to geo.compactH
+        Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(140)
+        Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN, Mode.ALERT -> geo.expW to geo.contentTop + dp(66)
+    }
+
+    /** La caméra avant sert (appli ou reconnaissance faciale) : la pilule couvre l'anneau noir de One UI. */
+    // L'anneau noir de One UI est désormais masqué (fenêtre ScreenDecorOverlay) : plus besoin de l'agrandir
+    private fun ringMode(m: Mode) = false
+
+    private fun radiusOf(m: Mode, h: Int): Float = if (m.expanded) dp(30).toFloat() else h / 2f
+
+    private fun render() {
+        if (!::pill.isInitialized) return
+        // En paysage le Dot reste en haut, centré (la caméra est alors sur le côté) : Geometry s'adapte
+        pill.visibility = View.VISIBLE
+
+        val m = decide()
+        val sig = signatureOf(m)
+        val same = m == mode && sig == signature
+
+        // Bulle secondaire : une deuxième activité sort du bout de la pilule (vidéo 19h10)
+        val sec = if (m.compact) secondaryAct() else null
+        if (sec != currentSec) {
+            currentSec = sec
+            secEq = null
+            pill.setSecondary(sec?.let { buildSecondary(it) })
+            if (same) sizeWindow(pill.pw + 2f * pill.secondaryExtra(pill.ph), pill.ph, true)
+        }
+        if (same) { applyLive(); return }
+
+        val tA = SystemClock.uptimeMillis()
+        val (w, h) = sizeOf(m)
+        val content = build(m, w, h)
+        val tB = SystemClock.uptimeMillis()
+        // Flou de mouvement quand le Dot se déplie ou se replie (vidéo 19h06)
+        val blur = mode.expanded != m.expanded && mode != Mode.IDLE && m != Mode.IDLE
+        mode = m
+        signature = sig
+        // Sur un écran à caméra, le point caché sous la caméra reste touchable (il rouvre ce qui a été écarté)
+        val touchable = true
+        val extra = 2f * pill.secondaryExtra(h.toFloat())
+        fitStatusBar(m, w, h)
+        val tC = SystemClock.uptimeMillis()
+        pill.nextTop = if (ringMode(m)) 0 else geo.top
+        val oldW = lp.width; val oldH = lp.height
+        sizeWindow(max(pill.pw, w.toFloat()) * 1.12f + extra, max(pill.ph, h.toFloat()) * 1.12f, touchable)
+        val resized = lp.width != oldW || lp.height != oldH
+        val tD = SystemClock.uptimeMillis()
+        // Si la fenêtre vient de changer de taille, on attend que le système ait fini de la redessiner
+        // avant de lancer le mouvement : sinon la pilule se décale (à droite) puis se recentre.
+        val seq = ++renderSeq
+        val start = Runnable {
+            if (seq != renderSeq) return@Runnable
+            updateCapture()
+            pill.nextTop = if (ringMode(m)) 0 else geo.top
+            pill.morph(w, h, radiusOf(m, h), pill.fillFor(m == Mode.IDLE), content, blur) {
+                if (mode == m) {
+                    // Petit délai : la pilule est arrivée, on laisse la dernière image se poser avant de rétrécir la fenêtre
+                    pill.postDelayed({
+                        if (mode == m && seq == renderSeq) {
+                            sizeWindow(w.toFloat() + 2f * pill.secondaryExtra(h.toFloat()), h.toFloat(), touchable)
+                            updateCapture()
+                        }
+                    }, 60)
+                }
+            }
+            applyLive()
+        }
+        if (resized) pill.postDelayed(start, 45) else start.run()
+        pushTouchRegion()
+        publishCloseTarget()
+        if (fullscreen) updateFullscreen()
+        dlog("chrono: $m vues=${tB - tA} ms, barre d'état=${tC - tB} ms, fenêtre=${tD - tC} ms, redimensionnée=$resized")
+    }
+
+    /** Contour : gris discret dès que le Dot est actif, vert quand le déverrouillage a réussi. */
+    private fun rimFor(m: Mode): Int = if (m != Mode.IDLE && darkBehind) 0x59B4B8C8 else 0x00B4B8C8
+
+    private fun buildSecondary(a: Act): View = when (a) {
+        Act.TIMER -> glyph(Glyph.Kind.TIMER, Palette.ORANGE)
+        Act.CALL -> glyph(Glyph.Kind.PHONE, Palette.GREEN)
+        Act.MEDIA -> FrameLayout(ctx).apply {
+            // petit égaliseur centré dans la bulle
+            addView(EqView(ctx, accent()).also { secEq = it }, FrameLayout.LayoutParams(dp(13), dp(12), Gravity.CENTER))
+        }
+    }
+
+    /** Icônes de la barre d'état : elles s'écartent du Dot (ou s'effacent s'il est déplié). */
+    private fun fitStatusBar(m: Mode, w: Int, h: Int) {
+        if (geo.side != 0) { barFit.apply(Int.MAX_VALUE / 4, Int.MIN_VALUE / 4, dp(8), hide = false); return }
+        val bubble = if (m.compact) pill.secondaryExtra(h.toFloat()) else 0f
+        val left = (geo.centerX - w / 2f).toInt()
+        val right = (geo.centerX + w / 2f + bubble).toInt()
+        barFit.apply(left, right, dp(8), hide = m.expanded)
+    }
+
+    private fun sizeWindow(w: Float, h: Float, touchable: Boolean) {
+        if (regionOk) {
+            // Taille fixe : assez grande pour le Dot déplié, son rebond et une bulle
+            val nw = geo.screenW - 2 * abs(geo.xOffset)
+            val nh = geo.top + geo.contentTop + dp(140) + dp(40)
+            val f0 = lp.flags
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            val watchF = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            lp.flags = if (mode.expanded && mode != Mode.EXP_CALL_IN) lp.flags or watchF else lp.flags and watchF.inv()
+            val changed = lp.width != nw || lp.height != nh || lp.x != geo.xOffset || lp.flags != f0
+            lp.width = nw; lp.height = nh; lp.x = geo.xOffset
+            if (changed && pill.isAttachedToWindow) wm.updateViewLayout(host, lp)
+            pushTouchRegion()
+            return
+        }
+        // Largeur fixe (tout l'écran) : seule la hauteur change. Quand la largeur changeait à la fin d'une animation,
+        // la fenêtre se recentrait une image avant la pilule, d'où le petit saut de côté puis le recentrage.
+        val along = geo.screenW - 2 * abs(geo.xOffset)
+        val depth = maxOf(geo.top, if (pill.nextTop >= 0) pill.nextTop else geo.top) + ceil(h).toInt() + dp(8)
+        val plp = pill.layoutParams as android.widget.FrameLayout.LayoutParams
+        if (geo.side == 0) {
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            lp.width = along; lp.height = depth; lp.x = geo.xOffset; lp.y = 0
+            pill.rotation = 0f
+            if (plp.width != -1 || plp.height != -1) { plp.width = -1; plp.height = -1; plp.gravity = Gravity.NO_GRAVITY; pill.layoutParams = plp }
+        } else {
+            // Caméra sur le côté : la fenêtre longe le bord, la pilule (dessinée « portrait ») y est tournée de 90°
+            lp.gravity = (if (geo.side < 0) Gravity.LEFT else Gravity.RIGHT) or Gravity.CENTER_VERTICAL
+            lp.width = depth; lp.height = along; lp.x = 0; lp.y = if (geo.side < 0) -geo.xOffset else geo.xOffset
+            pill.rotation = if (geo.side < 0) -90f else 90f
+            if (plp.width != along || plp.height != depth) { plp.width = along; plp.height = depth; plp.gravity = Gravity.CENTER; pill.layoutParams = plp }
+        }
+        lp.flags = if (touchable && !(fullscreen && pill.alpha < 0.5f)) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val watch = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        lp.flags = if (mode.expanded && mode != Mode.EXP_CALL_IN) lp.flags or watch else lp.flags and watch.inv()
+        if (pill.isAttachedToWindow) wm.updateViewLayout(host, lp)
+    }
+
+    /** Ce qui change sans reconstruire : lecture/pause. */
+    private fun applyLive() {
+        val playing = media?.playing == true
+        playBtn?.setImageDrawable(Glyph(if (playing) Glyph.Kind.PAUSE else Glyph.Kind.PLAY, Palette.WHITE))
+        eqViews.forEach { it.playing = playing }
+        secEq?.playing = playing
+        auth?.let { authView?.phase = it }
+        pill.setRim(rimFor(mode))
+        if (alert?.key == PREVIEW_KEY) previewText?.text = alert?.text
+    }
+
+    private fun build(m: Mode, w: Int, h: Int): View? {
+        playBtn = null
+        eqViews.clear()
+        previewText = null
+        authView = null
+        return when (m) {
+            Mode.IDLE -> if (frontCam && !locked) FrameLayout(ctx).apply {
+                addView(View(ctx).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.GREEN) } },
+                    FrameLayout.LayoutParams(dp(7), dp(7), Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = dp(14) })
+            } else if (locked) FrameLayout(ctx).apply {
+                // cadenas à droite de la pilule (au centre, la caméra le cacherait)
+                addView(LockView(ctx).also { lockView = it; if (lockOpened) it.setOpen() }, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = dp(11) })
+            } else null
+            // visage à gauche, cadenas à droite (il s'ouvrira au déverrouillage)
+            Mode.AUTH -> compact(AuthView(ctx).also { authView = it; it.phase = auth ?: AuthView.Phase.SCAN },
+                LockView(ctx).also { lockView = it }.apply { minimumWidth = dp(19); minimumHeight = dp(19) })
+            Mode.COMPACT_MEDIA -> compact(roundImage(media?.art, null, 6), eq())
+            Mode.COMPACT_TIMER -> compact(
+                glyph(Glyph.Kind.TIMER, Palette.ORANGE),
+                chrono(timer!!.whenMs, timer!!.countDown, 14f, Palette.ORANGE)
+            )
+            Mode.COMPACT_CALL -> compact(
+                glyph(Glyph.Kind.PHONE, Palette.GREEN),
+                if (call!!.showTimer) chrono(call!!.whenMs, false, 14f, Palette.GREEN)
+                else text("Appel", 14f, Palette.GREEN, bold = true)
+            )
+            Mode.EXP_MEDIA -> mediaPanel()
+            Mode.EXP_TIMER -> timerPanel()
+            Mode.EXP_CALL_IN -> callPanel(incoming = true)
+            Mode.EXP_CALL -> callPanel(incoming = false)
+            Mode.ALERT -> alertPanel()
+        }
+    }
+
+    // ---------------------------------------------------------------- contenus
+
+    private fun compact(left: View, right: View): View {
+        val f = FrameLayout(ctx)
+        val s = geo.compactH - dp(8)
+        f.addView(left, FrameLayout.LayoutParams(s, s, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = dp(5)
+        })
+        f.addView(right, FrameLayout.LayoutParams(
+            when (right) { is EqView -> dp(20); is LockView -> dp(19); else -> ViewGroup.LayoutParams.WRAP_CONTENT },
+            when (right) { is EqView -> (s * 0.62f).toInt(); is LockView -> dp(19); else -> ViewGroup.LayoutParams.WRAP_CONTENT },
+            Gravity.END or Gravity.CENTER_VERTICAL
+        ).apply { marginEnd = dp(12) })
+        return f
+    }
+
+    private fun panel(): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), geo.contentTop, dp(16), dp(12))
+    }
+
+    private fun row(): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun column(top: View, bottom: View): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(top)
+        addView(bottom, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+    }
+
+    private fun LinearLayout.add(v: View, size: Int? = null, weight: Float = 0f, start: Int = 0) {
+        val lp = if (weight > 0f) LinearLayout.LayoutParams(0, -2, weight)
+        else LinearLayout.LayoutParams(size ?: -2, size ?: -2)
+        lp.marginStart = start
+        addView(v, lp)
+    }
+
+    private fun mediaPanel(): View {
+        val m = media
+        val p = panel()
+        val top = row()
+        top.add(roundImage(m?.art, null, 12), dp(52))
+        top.add(column(
+            text(m?.title ?: "", 15f, Palette.WHITE, bold = true),
+            text(m?.artist ?: "", 13f, Palette.MUTED)
+        ), weight = 1f, start = dp(12))
+        val e = eq()
+        top.addView(e, LinearLayout.LayoutParams(dp(22), dp(18)).apply { marginStart = dp(10) })
+        p.addView(top, LinearLayout.LayoutParams(-1, dp(52)))
+
+        // Barre de progression (blanche sur piste grise), comme dans la vidéo
+        p.addView(ProgressLine(ctx) {
+            val mi = media ?: return@ProgressLine 0f
+            if (mi.duration <= 0) return@ProgressLine 0f
+            val now = if (mi.playing) (SystemClock.elapsedRealtime() - mi.posTime) * mi.speed else 0f
+            ((mi.position + now) / mi.duration).toFloat().coerceIn(0f, 1f)
+        }.apply { color = accent() }, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
+
+        val controls = row().apply { gravity = Gravity.CENTER }
+        val prev = button(Glyph.Kind.PREV, dp(40)) { mediaController?.transportControls?.skipToPrevious() }
+        val play = button(Glyph.Kind.PLAY, dp(48)) {
+            val c = mediaController?.transportControls ?: return@button
+            if (media?.playing == true) c.pause() else c.play()
+        }
+        val next = button(Glyph.Kind.NEXT, dp(40)) { mediaController?.transportControls?.skipToNext() }
+        playBtn = play
+        controls.add(prev, dp(44))
+        controls.add(play, dp(52), start = dp(28))
+        controls.add(next, dp(44), start = dp(28))
+        p.addView(controls, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(6) })
+        return p
+    }
+
+    private fun timerPanel(): View {
+        val t = timer!!
+        val p = panel()
+        val r = row()
+        r.add(glyph(Glyph.Kind.TIMER, Palette.ORANGE, bg = 0x33FFB224), dp(42))
+        r.add(column(
+            text(t.label, 13f, Palette.MUTED),
+            chrono(t.whenMs, t.countDown, 24f, Palette.ORANGE)
+        ), weight = 1f, start = dp(12))
+        t.actions.forEach { (label, pi) ->
+            r.add(chip(label) { fire(pi); bumpCollapse() }, start = dp(8))
+        }
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        return p
+    }
+
+    private fun callPanel(incoming: Boolean): View {
+        val c = call!!
+        val p = panel()
+        val r = row()
+        r.add(avatar(c.name), dp(44))
+        r.add(column(
+            text(c.name, 16f, Palette.WHITE, bold = true),
+            if (incoming) text("Appel entrant", 13f, Palette.MUTED)
+            else if (c.showTimer) chrono(c.whenMs, false, 13f, Palette.GREEN)
+            else text("Appel en cours", 13f, Palette.GREEN)
+        ), weight = 1f, start = dp(12))
+        val end = if (incoming) c.decline else c.hangUp
+        r.add(roundButton(Glyph.Kind.HANG_UP, Palette.RED) { end?.let(::fire) }, dp(46), start = dp(10))
+        if (incoming) {
+            r.add(roundButton(Glyph.Kind.PHONE, Palette.GREEN) { c.answer?.let(::fire) }, dp(46), start = dp(12))
+        }
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        return p
+    }
+
+    private fun alertPanel(): View {
+        val a = alert!!
+        val p = panel()
+        val r = row()
+        val icon = if (a.iconIsAppIcon) roundImage(null, a.icon, 12)
+        else ImageView(ctx).apply {
+            setImageDrawable(a.icon)
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Palette.CHIP) }
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        }
+        r.add(icon, dp(42))
+        val body = text(a.text, 13f, Palette.MUTED).apply { maxLines = 2 }
+        if (a.key == PREVIEW_KEY) previewText = body
+        r.add(column(text(a.title, 15f, Palette.WHITE, bold = true), body), weight = 1f, start = dp(12))
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        return p
+    }
+
+    // ---------------------------------------------------------------- briques
+
+    private fun text(s: CharSequence, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        includeFontPadding = false
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private fun chrono(whenMs: Long, countDown: Boolean, size: Float, color: Int) = Chronometer(ctx).apply {
+        base = SystemClock.elapsedRealtime() + (whenMs - System.currentTimeMillis())
+        isCountDown = countDown
+        textSize = size
+        setTextColor(color)
+        includeFontPadding = false
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fontFeatureSettings = "tnum"
+        start()
+    }
+
+    private fun glyph(kind: Glyph.Kind, color: Int, bg: Int? = null) = ImageView(ctx).apply {
+        setImageDrawable(Glyph(kind, color))
+        if (bg != null) {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(bg) }
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        } else {
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+    }
+
+    private fun button(kind: Glyph.Kind, size: Int, onClick: () -> Unit) = ImageView(ctx).apply {
+        setImageDrawable(Glyph(kind, Palette.WHITE))
+        val pad = size / 5
+        setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT) }
+        isClickable = true
+        setOnClickListener { onClick(); bumpCollapse() }
+    }
+
+    private fun roundButton(kind: Glyph.Kind, color: Int, onClick: () -> Unit) = ImageView(ctx).apply {
+        setImageDrawable(Glyph(kind, Palette.WHITE))
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+        setPadding(dp(11), dp(11), dp(11), dp(11))
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun chip(label: String, onClick: () -> Unit) = TextView(ctx).apply {
+        text = label
+        textSize = 13f
+        setTextColor(Palette.WHITE)
+        maxLines = 1
+        background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(Palette.CHIP) }
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun avatar(name: String) = TextView(ctx).apply {
+        text = name.trim().take(1).uppercase()
+        textSize = 18f
+        setTextColor(Palette.WHITE)
+        gravity = Gravity.CENTER
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.ELECTRIC, Palette.LILAC)
+        ).apply { shape = GradientDrawable.OVAL }
+    }
+
+    private fun eq() = EqView(ctx, accent()).also { eqViews += it }
+
+    private var accentArt: Bitmap? = null
+    private var accentColor = Palette.LILAC
+
+    /** Couleur de la pochette (la plus vive et lumineuse), pour l'égaliseur et la barre de lecture. */
+    private fun accent(): Int {
+        val art = media?.art ?: return Palette.LILAC
+        if (art === accentArt) return accentColor
+        accentArt = art
+        accentColor = try {
+            val small = Bitmap.createScaledBitmap(if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art, 24, 24, true)
+            val hsv = FloatArray(3)
+            var best = -1f; var r = 0f; var g = 0f; var b = 0f; var n = 0f
+            val scored = ArrayList<Pair<Float, Int>>()
+            for (y in 0 until 24) for (x in 0 until 24) {
+                val c = small.getPixel(x, y)
+                android.graphics.Color.colorToHSV(c, hsv)
+                scored += (hsv[1] * (0.35f + hsv[2])) to c
+            }
+            scored.sortByDescending { it.first }
+            for ((sc, c) in scored.take(40)) { if (sc > best) best = sc; r += android.graphics.Color.red(c); g += android.graphics.Color.green(c); b += android.graphics.Color.blue(c); n++ }
+            val avg = android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+            android.graphics.Color.colorToHSV(avg, hsv)
+            if (best < 0.12f) Palette.LILAC else {
+                // lisible sur le noir du Dot : assez lumineuse, saturation gardée
+                hsv[2] = hsv[2].coerceAtLeast(0.85f); hsv[1] = hsv[1].coerceIn(0.35f, 0.85f)
+                android.graphics.Color.HSVToColor(hsv)
+            }
+        } catch (t: Throwable) { Palette.LILAC }
+        return accentColor
+    }
+
+    private fun roundImage(bmp: Bitmap?, d: Drawable?, radiusDp: Int) = ImageView(ctx).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        when {
+            bmp != null -> setImageBitmap(bmp)
+            d != null -> setImageDrawable(d)
+            else -> background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.ELECTRIC, Palette.LILAC)
+            )
+        }
+        val r = dp(radiusDp).toFloat()
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, r)
+        }
+        clipToOutline = true
+    }
+
+    companion object {
+        /** Même type de fenêtre que les coins arrondis de SystemUI : au-dessus de la barre d'état. */
+        // TYPE_NAVIGATION_BAR_PANEL (FIRST_SYSTEM_WINDOW + 24), caché dans le SDK public
+        const val WINDOW_TYPE = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 24
+        const val ALERT_MS = 4500L
+        const val EXPANDED_MS = 6000L
+        const val PAUSED_VISIBLE_MS = 15000L
+        const val PREVIEW_KEY = "mirai:glass-preview"
+        /** Le Dot n'est pas en verre (choix MirAi) ; le code reste là si on change d'avis. */
+        const val DOT_GLASS = false
+        /**
+         * Fenêtre de taille fixe + zone tactile : désactivé. Essayé sur le S7 : Android demande bien la
+         * zone mais ne l'applique pas, la fenêtre reste tactile partout et bloquerait le haut des apps.
+         */
+        const val FIXED_WINDOW = false
+        const val ACTION_CONTROL = "com.mirai.dynamicdot.action.CONTROL"
+        @Volatile var instance: DotController? = null
+        @Volatile var shadeRoot: java.lang.ref.WeakReference<View>? = null
+
+        /** ROM Samsung One UI (UN1CA…) : ses volets ont leur propre style, on ne les remplace pas. */
+        val ONE_UI: Boolean by lazy {
+            try {
+                (XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "get", "ro.build.version.oneui", "") as String).isNotEmpty()
+            } catch (t: Throwable) { false }
+        }
+        const val PERMISSION_CONTROL = "com.mirai.dynamicdot.permission.CONTROL"
+
+        val QUIET_CATEGORIES = setOf(
+            Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SYSTEM, Notification.CATEGORY_STATUS,
+        )
+        val ANSWER_WORDS = listOf("répond", "repond", "answer", "accept", "décroch", "decroch")
+        val DECLINE_WORDS = listOf("refus", "déclin", "declin", "reject", "rejet", "ignor")
+        val HANG_UP_WORDS = listOf("raccroch", "hang", "terminer", "end call", "fin de l")
+    }
+}
+
+/** Écouteur de notifications enregistré « comme le système » depuis SystemUI. */
+class DotListener(private val c: DotController) : NotificationListenerService() {
+    override fun onListenerConnected() { c.onConnected(this) }
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap?) { c.onPosted(sbn, rankingMap) }
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap?) { c.onRemoved(sbn) }
+}

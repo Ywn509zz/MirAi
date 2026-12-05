@@ -1,0 +1,16 @@
+# Dépôt MirAi : seulement le site et le module (le reste du dossier est personnel)
+/*
+!/.gitignore
+!/README.md
+!/site/
+!/MirAi-DynamicDot/
+!/.github/
+
+MirAi-DynamicDot/.gradle/
+MirAi-DynamicDot/.kotlin/
+MirAi-DynamicDot/build/
+MirAi-DynamicDot/app/build/
+MirAi-DynamicDot/local.properties
+MirAi-DynamicDot/install/
+MirAi-DynamicDot/demo/
+.DS_Store

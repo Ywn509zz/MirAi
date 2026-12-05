@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MirAi — le téléphone qui devient votre ordinateur</title>
+  <meta name="description" content="MirAi est un système Android repensé : Dynamic Dot, animations liquides, Sōma, une IA qui tourne sur l'appareil, et le mode Rin pour travailler sur grand écran.">
+  <link rel="icon" href="assets/logo.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;400;500&family=Varela+Round&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+
+<a class="skip" href="#contenu">Aller au contenu</a>
+
+<header class="top">
+  <a class="brand" href="#" aria-label="MirAi, accueil">
+    <img src="assets/logo.jpg" alt="" width="32" height="32">
+    <span>MirAi</span>
+  </a>
+  <nav class="top-nav" aria-label="Sections">
+    <a href="#dot">Dynamic Dot</a>
+    <a href="#verre">Verre liquide</a>
+    <a href="#soma">Sōma</a>
+    <a href="#rin">Mode Rin</a>
+    <a href="#specs">Fiche technique</a>
+  </nav>
+  <a class="btn btn-ghost" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Rejoindre le Discord</a>
+</header>
+
+<main id="contenu">
+
+<!-- HERO -->
+<section class="hero">
+  <div class="hero-copy">
+    <h1>Le téléphone qui devient votre ordinateur.</h1>
+    <p class="lede">
+      MirAi est un système Android repensé de fond en comble. Une interface qui coule au lieu de sauter,
+      Sōma, une IA qui reste sur l'appareil, et le mode Rin pour brancher votre téléphone sur un écran
+      et travailler comme sur un PC.
+    </p>
+    <div class="actions">
+      <a class="btn btn-solid" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Suivre le projet sur Discord</a>
+      <a class="btn btn-ghost" href="#rin">Voir le mode Rin</a>
+    </div>
+  </div>
+
+  <div class="hero-device">
+    <div class="phone" id="phone">
+      <div class="screen" id="screen">
+        <div class="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.3" r="1.3" fill="currentColor"/></svg>
+          <svg viewBox="0 0 28 24" aria-hidden="true"><rect x="2" y="7" width="20" height="11" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="4.5" y="9.5" width="12" height="6" rx="1.6" fill="currentColor"/><path d="M24.5 10.5v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-2M10 19v-5M15 19v-9M20 19V5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </div>
+
+        <!-- Dynamic Dot (instance téléphone) -->
+        <div class="dot" data-dot data-state="idle" aria-hidden="true">
+          <div class="dot-layer dot-music">
+            <span class="cover"></span>
+            <span class="dot-text"><b>Lumière lente</b><i>Aoi</i></span>
+            <span class="bars"><i></i><i></i><i></i><i></i></span>
+          </div>
+          <div class="dot-layer dot-call">
+            <span class="avatar">C</span>
+            <span class="dot-text"><b>Camille</b><i>Appel entrant</i></span>
+            <span class="call-btn no"></span><span class="call-btn yes"></span>
+          </div>
+          <div class="dot-layer dot-timer">
+            <span class="ring"></span><span class="dot-time" data-timer>04:59</span>
+          </div>
+          <div class="dot-layer dot-soma">
+            <span class="mini-orb"></span><span class="dot-text"><b>Sōma écoute…</b></span>
+          </div>
+        </div>
+
+        <div class="lock" id="lockView">
+          <div class="lock-card">
+            <time class="lock-time" id="clock">9:41</time>
+            <span class="lock-rule"></span>
+            <p class="lock-agenda">Aucun évènement prévu</p>
+          </div>
+          <button class="unlock" id="unlock" type="button">
+            <span class="unlock-bar"></span>
+            <span class="unlock-label">Glissez vers le haut pour ouvrir</span>
+          </button>
+        </div>
+
+        <div class="home" id="homeView" inert>
+          <div class="home-widget">
+            <span class="mini-orb"></span>
+            <span>Demandez à Sōma</span>
+          </div>
+          <div class="home-grid">
+            <span class="app"><i style="--h:232"></i>Fichiers</span>
+            <span class="app"><i style="--h:262"></i>Notes</span>
+            <span class="app"><i style="--h:290"></i>Store</span>
+            <span class="app"><i style="--h:214"></i>Musique</span>
+            <span class="app"><i style="--h:248"></i>Photos</span>
+            <span class="app"><i style="--h:276"></i>Rin</span>
+            <span class="app"><i style="--h:226"></i>Messages</span>
+            <span class="app"><i style="--h:240"></i>Réglages</span>
+          </div>
+          <button class="relock" id="relock" type="button">Verrouiller</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- DYNAMIC DOT -->
+<section class="band dot-band" id="dot">
+  <div class="band-head">
+    <h2>Dynamic Dot</h2>
+    <p>
+      Le point en haut de l'écran s'étire pour vous montrer ce qui se passe, puis redevient un point.
+      Musique, appel, minuteur, Sōma : tout passe par lui, sans ouvrir d'application.
+    </p>
+  </div>
+
+  <div class="dot-stage">
+    <div class="dot dot-big" data-dot data-state="music" aria-live="polite">
+      <div class="dot-layer dot-music">
+        <span class="cover"></span>
+        <span class="dot-text"><b>Lumière lente</b><i>Aoi</i></span>
+        <span class="bars"><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="dot-layer dot-call">
+        <span class="avatar">C</span>
+        <span class="dot-text"><b>Camille</b><i>Appel entrant</i></span>
+        <span class="call-btn no"></span><span class="call-btn yes"></span>
+      </div>
+      <div class="dot-layer dot-timer">
+        <span class="ring"></span><span class="dot-time" data-timer>04:59</span>
+      </div>
+      <div class="dot-layer dot-soma">
+        <span class="mini-orb"></span><span class="dot-text"><b>Sōma écoute…</b></span>
+      </div>
+    </div>
+
+    <div class="chips" role="group" aria-label="Choisir ce que montre le Dynamic Dot">
+      <button type="button" data-set="idle">Au repos</button>
+      <button type="button" data-set="music" aria-pressed="true">Musique</button>
+      <button type="button" data-set="call">Appel</button>
+      <button type="button" data-set="timer">Minuteur</button>
+      <button type="button" data-set="soma">Sōma</button>
+    </div>
+  </div>
+
+  <div class="shots shots-dot">
+    <figure><img src="assets/shot-dot-music.jpg" alt="Dynamic Dot sur un Galaxy A52 : pochette du morceau à gauche, égaliseur à droite, autour de la caméra" loading="lazy"><figcaption>Musique, sur le vrai son : l'égaliseur suit les basses et les aigus, aux couleurs de la pochette.</figcaption></figure>
+    <figure><img src="assets/shot-dot-faceid.jpg" alt="Dynamic Dot pendant la reconnaissance faciale : visage à gauche, cadenas à droite" loading="lazy"><figcaption>Reconnaissance faciale : le visage cherche, le cadenas s'ouvre quand c'est bon, le visage dit non quand ça rate.</figcaption></figure>
+  </div>
+
+  <ul class="feats">
+    <li><b>Toucher</b> une activité ouvre son app, qui sort du Dot. <b>Rester appuyé</b> la déplie.</li>
+    <li><b>Glisser vers le haut</b> la replie en suivant le doigt ; toucher ailleurs la referme.</li>
+    <li>Ressorts façon Dynamic Island, à la fréquence maximale de l'écran (90 Hz sur l'A52).</li>
+    <li>Cadenas sur l'écran verrouillé et en Always On Display, point vert quand la caméra avant filme.</li>
+    <li>Se cache dans les jeux et les vidéos en plein écran, se couche sur la caméra en paysage.</li>
+    <li>Les icônes de la barre d'état s'écartent pour lui laisser la place.</li>
+  </ul>
+
+  <p class="note">
+    Disponible maintenant : module LSPosed (téléphone rooté avec Magisk et Vector), testé sur
+    Galaxy S7 sous LineageOS 21 et Galaxy A52 sous UN1CA (One UI 8).
+    <a href="https://github.com/Ywn509zz/MirAi/releases/latest">Télécharger le module</a>.
+  </p>
+</section>
+
+<!-- VERRE LIQUIDE -->
+<section class="band glass-band" id="verre">
+  <div class="band-head">
+    <h2>Verre liquide</h2>
+    <p>
+      Les volets de notifications et de réglages deviennent du verre : le fond reste visible,
+      flouté en direct, et chaque carte réfracte ce qu'il y a derrière. Le rendu de chaque système
+      est gardé — les couleurs One UI restent les couleurs One UI.
+    </p>
+  </div>
+
+  <div class="shots shots-glass">
+    <figure><img src="assets/shot-oneui-reglages.jpg" alt="Volet des réglages One UI avec tuiles et curseurs en verre liquide" loading="lazy"><figcaption>One UI 8 : tuiles, curseurs et blocs en verre.</figcaption></figure>
+    <figure><img src="assets/shot-oneui-notifs.jpg" alt="Volet des notifications One UI sur un fond flouté en direct" loading="lazy"><figcaption>One UI 8 : un flou plus doux, en direct, à la place de l'image figée.</figcaption></figure>
+    <figure><img src="assets/shot-lineage-volet.jpg" alt="Volet LineageOS avec tuiles et notifications en verre sur un fond flouté" loading="lazy"><figcaption>LineageOS 21 : plus de voile noir, le fond flouté apparaît sous le volet.</figcaption></figure>
+  </div>
+</section>
+
+<!-- SŌMA -->
+<section class="band soma-band" id="soma">
+  <div class="soma-visual" aria-hidden="true">
+    <img src="assets/soma-orb.jpg" alt="" class="soma-img" id="somaOrb">
+  </div>
+
+  <div class="soma-copy">
+    <h2>Sōma</h2>
+    <p>
+      L'assistant de MirAi tourne sur le téléphone lui-même. Il connaît le contexte de ce que vous faites,
+      anticipe vos gestes et règle les performances, sans envoyer vos données ailleurs.
+    </p>
+
+    <div class="chat" aria-label="Démo de conversation avec Sōma">
+      <ol class="chat-log" id="chatLog" aria-live="polite">
+        <li class="msg soma">Bonjour, je suis Sōma. Posez-moi une question sur MirAi.</li>
+      </ol>
+      <div class="chat-suggest" id="chatSuggest">
+        <button type="button">C'est quoi le mode Rin ?</button>
+        <button type="button">Mes données quittent-elles le téléphone ?</button>
+        <button type="button">Qu'est-ce que Kiso ?</button>
+      </div>
+      <form class="chat-form" id="chatForm">
+        <label class="sr" for="chatInput">Votre question</label>
+        <input id="chatInput" autocomplete="off" placeholder="Écrivez à Sōma">
+        <button type="submit" class="btn btn-solid">Envoyer</button>
+      </form>
+      <p class="chat-hint">Démo : les réponses sont préparées à l'avance.</p>
+    </div>
+  </div>
+</section>
+
+<!-- RIN -->
+<section class="band rin-band" id="rin">
+  <div class="band-head">
+    <h2>Mode Rin</h2>
+    <p>
+      Branchez le téléphone en USB‑C ou connectez-le en Wi‑Fi Direct : MirAi passe en bureau,
+      avec des fenêtres, un dock, et la carte graphique du PC hôte pour les calculs lourds.
+      Essayez : ouvrez des apps depuis le dock, déplacez les fenêtres.
+    </p>
+  </div>
+
+  <div class="desk" id="desk">
+    <div class="desk-bar">
+      <span>Rin, connecté en USB‑C</span>
+      <span id="deskClock">9:41</span>
+    </div>
+
+    <article class="win" id="w-files" data-app="files" style="--x:6%;--y:16%">
+      <header class="win-bar">
+        <span class="win-ctl"><button class="c-close" aria-label="Fermer"></button><button class="c-min" aria-label="Réduire"></button><button class="c-max" aria-label="Agrandir"></button></span>
+        <span class="win-title">Fichiers</span>
+      </header>
+      <ul class="win-body files">
+        <li><i></i>Projets<small>12 éléments</small></li>
+        <li><i></i>Photos<small>2 418 éléments</small></li>
+        <li><i></i>Rapport-final.pdf<small>3,2 Mo</small></li>
+        <li><i></i>Maquettes MirAi<small>8 éléments</small></li>
+      </ul>
+    </article>
+
+    <article class="win" id="w-notes" data-app="notes" style="--x:44%;--y:26%">
+      <header class="win-bar">
+        <span class="win-ctl"><button class="c-close" aria-label="Fermer"></button><button class="c-min" aria-label="Réduire"></button><button class="c-max" aria-label="Agrandir"></button></span>
+        <span class="win-title">Notes</span>
+      </header>
+      <div class="win-body notes" contenteditable="true" spellcheck="false">
+        <p><b>À faire cette semaine</b></p>
+        <p>Tester le Dynamic Dot sur le S7</p>
+        <p>Finir les animations de déverrouillage</p>
+        <p>Écrire la doc RinBridge</p>
+      </div>
+    </article>
+
+    <article class="win" id="w-store" data-app="store" style="--x:22%;--y:40%" hidden>
+      <header class="win-bar">
+        <span class="win-ctl"><button class="c-close" aria-label="Fermer"></button><button class="c-min" aria-label="Réduire"></button><button class="c-max" aria-label="Agrandir"></button></span>
+        <span class="win-title">Store</span>
+      </header>
+      <ul class="win-body store">
+        <li><i style="--h:262"></i>Studio Photo<button type="button">Installer</button></li>
+        <li><i style="--h:214"></i>Terminal<button type="button">Installer</button></li>
+        <li><i style="--h:290"></i>Lecteur<button type="button">Installer</button></li>
+      </ul>
+    </article>
+
+    <article class="win" id="w-settings" data-app="settings" style="--x:58%;--y:12%" hidden>
+      <header class="win-bar">
+        <span class="win-ctl"><button class="c-close" aria-label="Fermer"></button><button class="c-min" aria-label="Réduire"></button><button class="c-max" aria-label="Agrandir"></button></span>
+        <span class="win-title">Réglages</span>
+      </header>
+      <div class="win-body settings">
+        <label>Calcul sur le GPU du PC<input type="checkbox" checked></label>
+        <label>Taux de rafraîchissement 144 Hz<input type="checkbox" checked></label>
+        <label>Sōma sur le bureau<input type="checkbox"></label>
+      </div>
+    </article>
+
+    <nav class="dock" aria-label="Dock">
+      <button type="button" data-open="files" aria-label="Fichiers" title="Fichiers" style="--h:232"></button>
+      <button type="button" data-open="notes" aria-label="Notes" title="Notes" style="--h:262"></button>
+      <button type="button" data-open="store" aria-label="Store" title="Store" style="--h:290"></button>
+      <button type="button" data-open="settings" aria-label="Réglages" title="Réglages" style="--h:240"></button>
+    </nav>
+  </div>
+</section>
+
+<!-- FICHE TECHNIQUE -->
+<section class="band specs-band" id="specs">
+  <div class="band-head">
+    <h2>Fiche technique</h2>
+    <p>Ce que MirAi embarque sous l'interface.</p>
+  </div>
+
+  <dl class="specs">
+    <div><dt>Base</dt><dd>AOSP modifié, noyau Kiso, ordonnanceur CPU/GPU dynamique</dd></div>
+    <div><dt>Affichage</dt><dd>MirAi‑Boost GPU, 120 et 144 Hz, shaders liquides en temps réel</dd></div>
+    <div><dt>Sōma</dt><dd>IA locale, gestes prédictifs, répartition des threads selon le contexte</dd></div>
+    <div><dt>Mode Rin</dt><dd>USB‑C ou Wi‑Fi Direct, calcul sur le GPU du PC hôte, multi‑fenêtres</dd></div>
+    <div><dt>Sécurité</dt><dd>Sandbox renforcée, permissions dynamiques, coffre isolé MirAi‑Vault</dd></div>
+    <div><dt>Développeurs</dt><dd>SDK MirAi UI, API RinBridge, accès aux animations GPU</dd></div>
+  </dl>
+</section>
+
+<!-- AVANCEMENT -->
+<section class="band road-band" id="avancement">
+  <div class="band-head">
+    <h2>Où en est le projet</h2>
+    <p>MirAi se construit morceau par morceau, en commençant par ce qu'on peut tester sur un vrai téléphone.</p>
+  </div>
+
+  <ol class="road">
+    <li class="is-live"><span class="road-state">Disponible</span><h3>Dynamic Dot</h3><p>Module LSPosed pour LineageOS et One UI : activités, Face ID, cadenas, égaliseur sur le son.</p></li>
+    <li class="is-live"><span class="road-state">Disponible</span><h3>Verre liquide</h3><p>Volets, tuiles et cartes en verre, flou en direct, sur les volets d'origine.</p></li>
+    <li><span class="road-state">En conception</span><h3>Sōma</h3><p>Le modèle local et ses accès au système.</p></li>
+    <li><span class="road-state">En conception</span><h3>Mode Rin</h3><p>Le bureau, RinBridge et le calcul déporté.</p></li>
+  </ol>
+</section>
+
+<section class="closing">
+  <img src="assets/logo.jpg" alt="" width="120" height="120">
+  <h2>Construisons MirAi ensemble.</h2>
+  <p>Les tests, les maquettes et les annonces se passent sur Discord.</p>
+  <a class="btn btn-solid" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Rejoindre le Discord</a>
+</section>
+
+</main>
+
+<footer class="foot">
+  <span>MirAi, projet perso · <a href="https://github.com/Ywn509zz/MirAi">code sur GitHub</a></span>
+  <span>2026</span>
+</footer>
+
+</body>
+</html>

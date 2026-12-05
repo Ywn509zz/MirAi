@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Uniquement pour les notifications de test de l'app -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <!-- Seules les apps signées comme le module (l'app MirAi, le futur Sōma) peuvent piloter le Dot -->
+    <permission
+        android:name="com.mirai.dynamicdot.permission.CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.mirai.dynamicdot.permission.CONTROL" />
+    <!-- Égaliseur du Dot : niveau du son joué (jamais enregistré), quand SystemUI ne peut pas le lire lui-même -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <application
+        android:label="MirAi Dynamic Dot"
+        android:icon="@drawable/ic_launcher"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="Dynamic Dot de MirAi, dessiné par SystemUI : musique, appels, minuteur et notifications." />
+        <meta-data android:name="xposedminversion" android:value="93" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+
+        <activity android:name=".app.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".app.FakeCallActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <receiver android:name=".app.TestActionReceiver" android:exported="false" />
+        <!-- Seul SystemUI est accepté (vérifié à chaque message) -->
+        <service android:name=".app.AudioLevelService" android:exported="true" />
+
+        <!-- Réglages du verre liquide, lus par SystemUI (lecture seule) -->
+        <provider
+            android:name=".glass.SettingsProvider"
+            android:authorities="com.mirai.dynamicdot.settings"
+            android:exported="true" />
+    </application>
+</manifest>
