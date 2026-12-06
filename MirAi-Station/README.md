@@ -28,9 +28,9 @@ Il faut adb (Android platform-tools) et le téléphone en débogage USB ou
 débogage sans fil. Sans box ni internet : connecter le Mac au point d'accès du
 téléphone, la liaison reste directe.
 
-Testé sur Galaxy S7 (LineageOS 21) et Galaxy A52 (One UI 8). Sur LineageOS,
-activer une fois `settings put global enable_freeform_support 1` puis redémarrer
-pour avoir les fenêtres.
+Testé sur Galaxy S7 (LineageOS 21) et Galaxy A52 (One UI 8). Le serveur met
+l'écran virtuel en mode fenêtres. Sur LineageOS, il faut en plus activer une fois
+`settings put global enable_freeform_support 1` puis redémarrer le téléphone.
 
 `mac/build/station-snap` est un outil de test : il rejoue un script de clics et
 de frappes et enregistre des captures PNG de l'écran virtuel.

@@ -62,6 +62,7 @@ public final class Server {
         int displayId = display.getDisplay().getDisplayId();
         log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi");
 
+        freeform(displayId);
         startDesktop(displayId);
         windows = new Windows(displayId);
         Thread keeper = new Thread(windows, "station-windows");
@@ -106,6 +107,20 @@ public final class Server {
             f |= 1 << 14;  // OWN_FOCUS : le clavier va à l'écran du bureau
         }
         return f;
+    }
+
+    /** L'écran virtuel passe en mode fenêtres : chaque app lancée dessus s'ouvre en fenêtre. */
+    private static void freeform(int displayId) {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            android.os.IBinder b = (android.os.IBinder) sm.getMethod("getService", String.class).invoke(null, "window");
+            Object wm = Class.forName("android.view.IWindowManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+            wm.getClass().getMethod("setWindowingMode", int.class, int.class).invoke(wm, displayId, 5);
+            log("écran en mode fenêtres");
+        } catch (Exception e) {
+            log("mode fenêtres indisponible : " + e);
+        }
     }
 
     static final String DESKTOP = "com.mirai.dynamicdot/.station.DesktopActivity";
