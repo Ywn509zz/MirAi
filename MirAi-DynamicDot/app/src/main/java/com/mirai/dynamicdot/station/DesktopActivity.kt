@@ -1,11 +1,14 @@
 package com.mirai.dynamicdot.station
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.Intent
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.content.res.Configuration
+import android.database.ContentObserver
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -49,6 +52,11 @@ class DesktopActivity : Activity() {
     private lateinit var search: EditText
     private var apps: List<LauncherActivityInfo> = emptyList()
     private var cascade = 0
+    /** Apps qui ont une fenêtre ouverte sur la Station (publié par le serveur Station). */
+    private var running: List<String> = emptyList()
+    private val tasksObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = readRunning()
+    }
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
     private fun dp(v: Int) = dp(v.toFloat()).toInt()
@@ -76,7 +84,7 @@ class DesktopActivity : Activity() {
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
 
         // Clic sur le fond : ferme le menu
-        root.setOnClickListener { showMenu(false) }
+        root.setOnClickListener { closeMenu() }
         setContentView(root)
         tick()
     }
@@ -86,6 +94,29 @@ class DesktopActivity : Activity() {
         loadApps()
     }
 
+    override fun onStart() {
+        super.onStart()
+        contentResolver.registerContentObserver(Settings.Global.getUriFor(TASKS_KEY), false, tasksObserver)
+        readRunning()
+    }
+
+    override fun onStop() {
+        contentResolver.unregisterContentObserver(tasksObserver)
+        super.onStop()
+    }
+
+    private fun readRunning() {
+        val now = Settings.Global.getString(contentResolver, TASKS_KEY).orEmpty()
+            .split(',').filter { it.isNotBlank() }
+        if (now == running) return
+        running = now
+        if (apps.isNotEmpty()) buildDock()
+    }
+
+    companion object {
+        const val TASKS_KEY = "mirai_station_tasks"
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         cascade = 0
@@ -93,7 +124,7 @@ class DesktopActivity : Activity() {
 
     // Le bureau est l'écran d'accueil de la Station : Retour ne le ferme pas.
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { showMenu(false) }
+    override fun onBackPressed() { closeMenu() }
 
     private fun match() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
@@ -155,7 +186,7 @@ class DesktopActivity : Activity() {
             setImageResource(R.drawable.station_grid)
             setPadding(dp(9), dp(9), dp(9), dp(9))
             background = GradientDrawable().apply { cornerRadius = dp(14f); setColor(0x33D88CFF) }
-            setOnClickListener { showMenu(menu.visibility != View.VISIBLE) }
+            setOnClickListener { if (menu.visibility == View.VISIBLE) closeMenu() else showMenu(true) }
         }
         d.addView(all, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(6) })
         dockApps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -163,18 +194,29 @@ class DesktopActivity : Activity() {
         return d
     }
 
-    private fun appIcon(info: LauncherActivityInfo, size: Int): ImageView = ImageView(this).apply {
-        setImageDrawable(info.getBadgedIcon(0))
-        setPadding(dp(5), dp(5), dp(5), dp(5))
-        contentDescription = info.label
-        background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(Color.TRANSPARENT) }
-        setOnHoverListener { v, e ->
-            (v.background as GradientDrawable).setColor(
-                if (e.action == MotionEvent.ACTION_HOVER_EXIT) Color.TRANSPARENT else 0x26FFFFFF)
-            false
-        }
-        setOnClickListener { launch(info) }
-        layoutParams = LinearLayout.LayoutParams(size, size)
+    private fun appIcon(info: LauncherActivityInfo, size: Int, open: Boolean): View {
+        val frame = FrameLayout(this)
+        frame.addView(ImageView(this).apply {
+            setImageDrawable(info.getBadgedIcon(0))
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            contentDescription = info.label
+            tooltipText = info.label
+            background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(Color.TRANSPARENT) }
+            setOnHoverListener { v, e ->
+                (v.background as GradientDrawable).setColor(
+                    if (e.action == MotionEvent.ACTION_HOVER_EXIT) Color.TRANSPARENT else 0x26FFFFFF)
+                false
+            }
+            setOnClickListener { launch(info) }
+        }, FrameLayout.LayoutParams(size, size))
+        // Point sous l'icône : l'app a une fenêtre ouverte.
+        if (open) frame.addView(View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFD88CFF.toInt()) }
+        }, FrameLayout.LayoutParams(dp(5), dp(5), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = -dp(1)
+        })
+        frame.layoutParams = LinearLayout.LayoutParams(size, size + dp(4))
+        return frame
     }
 
     // MARK: Menu des apps
@@ -210,9 +252,20 @@ class DesktopActivity : Activity() {
         return m
     }
 
+    /** Fermer le menu sans lancer d'app : le bureau repasse derrière les fenêtres. */
+    private fun closeMenu() {
+        val wasOpen = menu.visibility == View.VISIBLE
+        showMenu(false)
+        if (wasOpen && hasWindows()) ui.postDelayed({ moveTaskToBack(true) }, 150)
+    }
+
+    private fun hasWindows() = running.isNotEmpty()
+
     private fun showMenu(show: Boolean) {
         if (show == (menu.visibility == View.VISIBLE)) return
         if (show) {
+            // Le menu passe devant les fenêtres ouvertes (le bureau est toujours au fond).
+            if (hasWindows()) getSystemService(ActivityManager::class.java).moveTaskToFront(taskId, 0)
             search.setText("")
             fillGrid()
             menu.visibility = View.VISIBLE
@@ -233,7 +286,7 @@ class DesktopActivity : Activity() {
             showMenu(true)
         }
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) showMenu(false)
+            if (event.action == KeyEvent.ACTION_UP) closeMenu()
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -276,18 +329,33 @@ class DesktopActivity : Activity() {
         apps = la.getActivityList(null, Process.myUserHandle())
             .filter { it.componentName.packageName != packageName }
             .sortedBy { it.label.toString().lowercase() }
+        buildDock()
+        if (menu.visibility == View.VISIBLE) fillGrid()
+    }
+
+    /** Dock : apps épinglées, puis (après un trait) les autres apps ouvertes. */
+    private fun buildDock() {
         dockApps.removeAllViews()
         val byPkg = apps.associateBy { it.componentName.packageName }
         val seen = HashSet<String>()
+        val shown = HashSet<String>()
         for (pkg in pinned) {
             val info = byPkg[pkg] ?: continue
             // Une seule app par rôle (navigateur, fichiers…) : on garde la première trouvée.
             val role = pinned.indexOf(pkg).let { i -> when { i < 4 -> "web"; i < 7 -> "files"; i < 8 -> "settings"
                 i < 11 -> "sms"; i < 14 -> "photos"; else -> pkg } }
             if (!seen.add(role)) continue
-            dockApps.addView(appIcon(info, dp(46)))
+            dockApps.addView(appIcon(info, dp(46), pkg in running))
+            shown.add(pkg)
         }
-        if (menu.visibility == View.VISIBLE) fillGrid()
+        val extra = running.filter { it !in shown }.mapNotNull { byPkg[it] }
+        if (extra.isNotEmpty()) {
+            dockApps.addView(View(this).apply { setBackgroundColor(0x33DCE4FF) },
+                LinearLayout.LayoutParams(dp(1), dp(30)).apply {
+                    gravity = Gravity.CENTER_VERTICAL; marginStart = dp(6); marginEnd = dp(6)
+                })
+            extra.forEach { dockApps.addView(appIcon(it, dp(46), true)) }
+        }
     }
 
     // MARK: Fenêtres

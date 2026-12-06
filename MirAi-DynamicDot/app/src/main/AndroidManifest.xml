@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Bureau Station : passer devant les fenêtres quand le menu d'apps s'ouvre (comme le Launchpad) -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+
     <!-- Menu d'apps du bureau Station : lister les apps lançables -->
     <queries>
         <intent>

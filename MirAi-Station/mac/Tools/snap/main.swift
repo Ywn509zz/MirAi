@@ -14,6 +14,7 @@ Thread.sleep(forTimeInterval: 0.15)
 guard let c = Socket(port: port) else { fatalError("pas de commandes") }
 
 let lock = NSLock()
+var frames = 0
 var last: CVImageBuffer?
 var session: VTDecompressionSession?
 let video = Video()
@@ -33,6 +34,11 @@ Thread.detachNewThread {
     while let head = v.read(13) {
         let size = Int(head.be(9, UInt32.self))
         guard let body = v.read(size) else { break }
+        if head[0] == 4 || head[0] == 5 {
+            print(head[0] == 4 ? "infos" : "presse-papiers", String(decoding: body, as: UTF8.self))
+            continue
+        }
+        if head[0] == 0 || head[0] == 2 { lock.lock(); frames += 1; lock.unlock() }
         if head[0] == 1 {
             if video.config(body), let f = video.format { makeSession(f) }
         } else if head[0] != 3, let s = video.sample(body), let session {
@@ -91,6 +97,27 @@ while let line = readLine() {
         var m = Msg(2); m.i32(n[0]); m.i32(n[1]); m.f32(0); m.f32(Float(n[2])); send(m)
     case "resize":
         var m = Msg(5); m.i32(n[0]); m.i32(n[1]); m.i32(n[2]); send(m)
+    case "fps": // fps x1 y1 x2 y2 secondes : glisse une fenêtre et compte les images reçues
+        lock.lock(); frames = 0; lock.unlock()
+        let t0 = Date()
+        mouse(0, n[0], n[1], 1)
+        var i: Int32 = 0
+        while Date().timeIntervalSince(t0) < Double(n[4]) {
+            i += 1
+            let t = Float(i % 120) / 120
+            let k = t < 0.5 ? t * 2 : (1 - t) * 2
+            mouse(2, n[0] + Int32(Float(n[2] - n[0]) * k), n[1] + Int32(Float(n[3] - n[1]) * k), 1)
+            usleep(4_000)
+        }
+        mouse(1, n[0], n[1], 0)
+        lock.lock(); let f = frames; lock.unlock()
+        print(String(format: "images/s : %.1f", Double(f) / Date().timeIntervalSince(t0)))
+    case "clip":
+        var m = Msg(6); m.bytes(Data(line.dropFirst(5).utf8)); send(m)
+    case "panel":
+        var m = Msg(7); m.u8(n[0] == 1 ? 1 : 0); send(m)
+    case "rate":
+        var m = Msg(8); m.i32(n[0]); send(m)
     case "wait": Thread.sleep(forTimeInterval: Double(p[1]) ?? 1)
     case "snap": Thread.sleep(forTimeInterval: 0.3); snap(p[1])
     default: print("?", line)

@@ -17,7 +17,7 @@ fi
 swiftc $VFS -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
   -o "$APP/Contents/MacOS/Station" Sources/Station/*.swift
 cp ../server/build/mirai-station.jar "$APP/Contents/Resources/"
-[ -f icon.icns ] && cp icon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/logo.png Resources/AppIcon.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

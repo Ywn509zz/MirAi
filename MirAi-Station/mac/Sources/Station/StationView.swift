@@ -6,6 +6,7 @@ final class StationView: NSView {
     weak var session: Session?
     let display = AVSampleBufferDisplayLayer()
     private let status = NSTextField(labelWithString: "")
+    private let stats = NSTextField(labelWithString: "")
     private var resizeWork: DispatchWorkItem?
     private var buttons: Int32 = 0
 
@@ -22,10 +23,27 @@ final class StationView: NSView {
         status.alignment = .center
         status.translatesAutoresizingMaskIntoConstraints = false
         addSubview(status)
+        stats.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        stats.textColor = NSColor(white: 1, alpha: 0.9)
+        stats.wantsLayer = true
+        stats.drawsBackground = false
+        stats.layer?.backgroundColor = NSColor(red: 0.07, green: 0.06, blue: 0.19, alpha: 0.72).cgColor
+        stats.layer?.cornerRadius = 8
+        stats.translatesAutoresizingMaskIntoConstraints = false
+        stats.isHidden = true
+        addSubview(stats)
         NSLayoutConstraint.activate([
             status.centerXAnchor.constraint(equalTo: centerXAnchor),
             status.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stats.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            stats.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
+    }
+
+    func showStats(_ on: Bool) { stats.isHidden = !on }
+
+    func updateStats(fps: Int, max: Int, mbps: Double) {
+        stats.stringValue = String(format: "  %d i/s  (max %d)   ·   %.1f Mb/s  ", fps, max, mbps)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -53,7 +71,7 @@ final class StationView: NSView {
     func wantedSize() -> (w: Int, h: Int, dpi: Int) {
         let scale = window?.backingScaleFactor ?? 2
         var w = bounds.width * scale, h = bounds.height * scale
-        let cap: CGFloat = 1920
+        let cap = Prefs.maxWidth
         if w > cap { h = h * cap / w; w = cap }
         let dpi = Int((160 * w / bounds.width).rounded())
         return (Int(w), Int(h), dpi)
@@ -166,7 +184,9 @@ final class StationView: NSView {
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
         let c = e.charactersIgnoringModifiers?.lowercased() ?? ""
-        if e.modifierFlags.contains(.command) && ["q", "w", "m", "h"].contains(c) { return false }
+        if e.modifierFlags.contains(.command) && ["q", "w", "m", "h", "n", "i"].contains(c) { return false }
+        if e.modifierFlags.contains([.command, .control]) && c == "f" { return false }
+        if e.modifierFlags.contains(.command) && c == "v" { session?.pushPasteboard() }
         key(e, down: true)
         key(e, down: false)
         return true

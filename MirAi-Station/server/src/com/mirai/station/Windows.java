@@ -3,6 +3,8 @@ package com.mirai.station;
 import android.graphics.Rect;
 import android.os.IBinder;
 
+import android.content.ComponentName;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashSet;
@@ -17,7 +19,11 @@ import java.util.Set;
 final class Windows implements Runnable {
     private static final int FREEFORM = 5;
 
+    /** Réglage lu par le bureau MirAi : paquets des fenêtres ouvertes, du plus récent au plus ancien. */
+    static final String KEY = "mirai_station_tasks";
+
     private final int displayId;
+    private String published = null;
     private final Set<Integer> placed = new HashSet<>();
     private volatile int width, height, dpi;
     private Object atm;
@@ -58,9 +64,15 @@ final class Windows implements Runnable {
         Rect area = new Rect(dp(8), dp(38), width - dp(8), height - dp(84));
         List<?> tasks = (List<?>) getTasks.invoke(atm, displayId);
         Set<Integer> alive = new HashSet<>();
+        StringBuilder open = new StringBuilder();
         for (Object t : tasks) {
             int id = field(t, "taskId");
             alive.add(id);
+            ComponentName base = (ComponentName) t.getClass().getField("baseActivity").get(t);
+            if (base != null && !base.getPackageName().equals("com.mirai.dynamicdot")
+                    && open.indexOf(base.getPackageName() + ",") < 0) {
+                open.append(base.getPackageName()).append(',');
+            }
             if (placed.contains(id)) continue;
             Object conf = t.getClass().getField("configuration").get(t);
             Object wc = conf.getClass().getField("windowConfiguration").get(conf);
@@ -75,6 +87,21 @@ final class Windows implements Runnable {
             }
         }
         placed.retainAll(alive);
+        publish(open.toString());
+    }
+
+    /** N'écrit que si la liste a changé : pas de travail inutile pour le téléphone. */
+    void publish(String list) {
+        if (list.equals(published)) return;
+        published = list;   // même en cas d'échec : pas de nouvel essai en boucle
+        try {
+            String[] cmd = list.isEmpty()
+                    ? new String[] { "settings", "delete", "global", KEY }
+                    : new String[] { "settings", "put", "global", KEY, list };
+            Runtime.getRuntime().exec(cmd).waitFor();
+        } catch (Exception e) {
+            Server.log("liste des fenêtres : " + e);
+        }
     }
 
     /** Garde la taille si elle tient, sinon réduit ; puis ramène la fenêtre dans la zone. */

@@ -96,7 +96,7 @@ const input = document.getElementById("chatInput");
 const orb = document.getElementById("somaOrb");
 
 const answers = [
-  [["station", "rin", "bureau", "ordinateur", "pc", "ecran"], "Le mode Station transforme votre téléphone en ordinateur. Branchez-le en USB‑C ou en Wi‑Fi Direct à un écran ou un PC : vous obtenez des fenêtres, un dock, et le GPU du PC fait les calculs lourds."],
+  [["station", "rin", "bureau", "ordinateur", "pc", "ecran"], "Le mode Station transforme votre téléphone en ordinateur. Connectez-le au Mac en Wi‑Fi local ou par câble : vous obtenez des fenêtres, un dock et le presse-papiers partagé. Rien ne passe par internet."],
   [["donnee", "vie privee", "prive", "cloud", "serveur", "quitte"], "Non. Je tourne directement sur le téléphone, vos conversations et votre contexte restent sur l'appareil."],
   [["noyau", "kernel"], "MirAi utilise un noyau Linux amélioré pour chaque appareil. Il est réglé pour répartir au mieux le travail entre le processeur et la carte graphique de votre téléphone."],
   [["omoi"], "Omoi est le moteur qui me permet de comprendre le contexte : l'app ouverte, l'heure, ce que vous faites."],

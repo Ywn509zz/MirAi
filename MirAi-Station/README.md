@@ -17,6 +17,18 @@ réseau local), jamais par internet.
 - **Bureau** : `DesktopActivity` dans l'app MirAi (`MirAi-DynamicDot`), avec
   fond MirAi, barre du haut, dock en verre et menu d'apps avec recherche.
 
+## Ce que fait la V1
+
+- Écran d'accueil sur le Mac : choix du téléphone (USB ou Wi‑Fi local), fluidité
+  60 / 90 / 120 / 144 i/s (plafonnée à ce que le téléphone tient), netteté, écran
+  du téléphone éteint pendant la session.
+- Bureau MirAi : dock avec les apps ouvertes (point), menu d'apps type Launchpad
+  au-dessus des fenêtres, recherche au clavier.
+- Presse-papiers partagé dans les deux sens, plein écran (⌃⌘F), statistiques (⌘I).
+
+Mesuré : Galaxy A52 ≈ 76 i/s en mode 90 (écran 90 Hz), Galaxy S7 ≈ 40 i/s
+(écran 60 Hz, limité par le GPU).
+
 ## Construire et lancer
 
 ```sh

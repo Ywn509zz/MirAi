@@ -1,7 +1,9 @@
 package com.mirai.station;
 
+import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.VirtualDisplayConfig;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -9,45 +11,69 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.Range;
+import android.view.Display;
 import android.view.Surface;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Serveur du Mode Station, lancé par le Mac via :
- *   adb shell CLASSPATH=/data/local/tmp/mirai-station.jar app_process / com.mirai.station.Server w h dpi
+ *   adb shell CLASSPATH=/data/local/tmp/mirai-station.jar app_process / com.mirai.station.Server \
+ *       w=1600 h=900 dpi=180 fps=60 panel=off
  *
  * Crée un écran virtuel « bureau » sur le téléphone, l'encode en H.264 et
  * l'envoie au Mac sur la socket locale « mirai_station » (via adb forward).
- * Une 2e connexion sur la même socket reçoit la souris et le clavier.
+ * Une 2e connexion sur la même socket porte les commandes du Mac.
  *
- * Paquets vidéo : [kind u8][pts i64][size i32][payload]
- *   kind 0 = image, 1 = config (SPS/PPS), 2 = image clé, 3 = taille (w i32, h i32)
+ * Téléphone → Mac : [kind u8][pts i64][size i32][payload]
+ *   0 image, 1 config (SPS/PPS), 2 image clé, 3 taille (w, h), 4 infos (texte clé=valeur;…),
+ *   5 presse-papiers (texte)
+ * Mac → téléphone : 1 souris, 2 molette, 3 touche, 4 texte, 5 taille, 6 presse-papiers,
+ *   7 écran du téléphone (u8 allumé), 8 images par seconde (i32)
  */
 public final class Server {
     static final String SOCKET = "mirai_station";
+    static final String DESKTOP = "com.mirai.dynamicdot/.station.DesktopActivity";
+
+    static final boolean DEBUG = "1".equals(System.getenv("STATION_DEBUG"));
 
     static void log(String s) { System.out.println("[station] " + s); System.out.flush(); }
 
     private final Object lock = new Object();
-    private int width, height, dpi;
+    private int width = 1600, height = 900, dpi = 180, fps = 60;
     private volatile boolean restart;
     private volatile boolean running = true;
     private VirtualDisplay display;
     private Windows windows;
+    private DataOutputStream out;
+    private boolean panelOff;
+    private float panelHz = 60;
 
     public static void main(String[] args) throws Exception {
-        int w = args.length > 0 ? Integer.parseInt(args[0]) : 1920;
-        int h = args.length > 1 ? Integer.parseInt(args[1]) : 1080;
-        int d = args.length > 2 ? Integer.parseInt(args[2]) : 200;
-        new Server().run(w, h, d);
+        Server s = new Server();
+        for (String a : args) {
+            int eq = a.indexOf('=');
+            if (eq < 0) continue;
+            String k = a.substring(0, eq), v = a.substring(eq + 1);
+            switch (k) {
+                case "w": s.width = Integer.parseInt(v); break;
+                case "h": s.height = Integer.parseInt(v); break;
+                case "dpi": s.dpi = Integer.parseInt(v); break;
+                case "fps": s.fps = Integer.parseInt(v); break;
+                case "panel": s.panelOff = v.equals("off"); break;
+                default: break;
+            }
+        }
+        s.run();
     }
 
-    private void run(int w, int h, int d) throws Exception {
-        width = even(w); height = even(h); dpi = d;
+    private void run() throws Exception {
+        width = even(width); height = even(height);
         LocalServerSocket server = new LocalServerSocket(SOCKET);
         log("en attente du Mac sur " + SOCKET);
         LocalSocket video = server.accept();
@@ -55,38 +81,65 @@ public final class Server {
         server.close();
         log("Mac connecté");
 
-        DisplayManager dm = DisplayManager.class
-                .getDeclaredConstructor(android.content.Context.class)
-                .newInstance(Sys.context());
-        display = dm.createVirtualDisplay("MirAi Station", width, height, dpi, null, flags());
+        Context ctx = Sys.context();
+        DisplayManager dm = DisplayManager.class.getDeclaredConstructor(Context.class).newInstance(ctx);
+        Display main = dm.getDisplay(Display.DEFAULT_DISPLAY);
+        if (main != null) {
+            for (Display.Mode m : main.getSupportedModes()) panelHz = Math.max(panelHz, m.getRefreshRate());
+        }
+        display = createDisplay(dm);
         int displayId = display.getDisplay().getDisplayId();
-        log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi");
+        log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi, " + fps + " i/s demandées");
 
         freeform(displayId);
         startDesktop(displayId);
         windows = new Windows(displayId);
-        Thread keeper = new Thread(windows, "station-windows");
-        keeper.setDaemon(true);
-        keeper.start();
+        daemon(windows, "station-windows");
 
-        DataOutputStream out = new DataOutputStream(video.getOutputStream());
+        out = new DataOutputStream(video.getOutputStream());
         Input input = new Input(displayId);
 
-        Thread ctl = new Thread(() -> readControl(control, input), "station-control");
-        ctl.setDaemon(true);
-        ctl.start();
+        Clipboard clip = null;
+        try {
+            clip = new Clipboard();
+            clip.listen(text -> send(5, text.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            log("presse-papiers indisponible : " + e);
+        }
+        final Clipboard clipboard = clip;
+        daemon(() -> readControl(control, input, clipboard), "station-control");
+        if (panelOff) Panel.set(false);
 
         try {
-            encodeLoop(out);
+            encodeLoop();
         } catch (IOException e) {
             log("Mac déconnecté");
         } finally {
             running = false;
+            if (panelOff) Panel.set(true);
+            if (windows != null) windows.publish("");
             display.release();
             try { video.close(); control.close(); } catch (IOException ignored) {}
             log("écran virtuel fermé");
             System.exit(0);
         }
+    }
+
+    private static void daemon(Runnable r, String name) {
+        Thread t = new Thread(r, name);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private VirtualDisplay createDisplay(DisplayManager dm) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            VirtualDisplayConfig cfg = new VirtualDisplayConfig.Builder("MirAi Station", width, height, dpi)
+                    .setFlags(flags())
+                    .setRequestedRefreshRate(fps)
+                    .build();
+            return dm.createVirtualDisplay(cfg);
+        }
+        return dm.createVirtualDisplay("MirAi Station", width, height, dpi, null, flags());
     }
 
     private static int flags() {
@@ -99,8 +152,8 @@ public final class Server {
         // du constructeur, c'est le bureau MirAi qui occupe l'écran.
         if (Build.VERSION.SDK_INT >= 33) {
             f |= 1 << 10   // TRUSTED
-               | 1 << 11   // OWN_DISPLAY_GROUP : ne s'éteint pas avec le téléphone
-               | 1 << 12   // ALWAYS_UNLOCKED
+               | 1 << 11   // OWN_DISPLAY_GROUP
+               | 1 << 12   // ALWAYS_UNLOCKED : marche même téléphone verrouillé
                | 1 << 13;  // TOUCH_FEEDBACK_DISABLED
         }
         if (Build.VERSION.SDK_INT >= 34) {
@@ -117,21 +170,18 @@ public final class Server {
             Object wm = Class.forName("android.view.IWindowManager$Stub")
                     .getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
             wm.getClass().getMethod("setWindowingMode", int.class, int.class).invoke(wm, displayId, 5);
-            log("écran en mode fenêtres");
         } catch (Exception e) {
             log("mode fenêtres indisponible : " + e);
         }
     }
 
-    static final String DESKTOP = "com.mirai.dynamicdot/.station.DesktopActivity";
-
-    /** Lance le bureau MirAi sur l'écran virtuel (app MirAi installée sur le téléphone). */
+    /** Lance le bureau MirAi (plein écran, toujours derrière les fenêtres). */
     private static void startDesktop(int displayId) {
         try {
             Process p = Runtime.getRuntime().exec(new String[] {
-                    "am", "start", "--display", String.valueOf(displayId), "--windowingMode", "1", "--activityType", "2", "-n", DESKTOP });
+                    "am", "start", "--display", String.valueOf(displayId),
+                    "--windowingMode", "1", "--activityType", "2", "-n", DESKTOP });
             p.waitFor();
-            log("bureau MirAi lancé");
         } catch (Exception e) {
             log("bureau MirAi introuvable : " + e);
         }
@@ -139,25 +189,79 @@ public final class Server {
 
     private static int even(int v) { return v & ~7; }
 
-    /** Encode l'écran virtuel. Recrée l'encodeur quand le Mac change la taille. */
-    private void encodeLoop(DataOutputStream out) throws Exception {
+    private void send(int kind, byte[] payload) {
+        DataOutputStream o = out;
+        if (o == null) return;
+        try {
+            synchronized (o) {
+                o.writeByte(kind);
+                o.writeLong(0);
+                o.writeInt(payload.length);
+                o.write(payload);
+                o.flush();
+            }
+        } catch (IOException e) {
+            running = false;
+        }
+    }
+
+    /** Fréquence réellement tenue par l'encodeur à cette taille (plafonne la demande). */
+    private static int encoderFps(MediaCodec codec, int w, int h, int want) {
+        try {
+            MediaCodecInfo.VideoCapabilities vc = codec.getCodecInfo()
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getVideoCapabilities();
+            Range<Double> r = vc.getSupportedFrameRatesFor(w, h);
+            return (int) Math.max(30, Math.min(want, Math.floor(r.getUpper())));
+        } catch (Exception e) {
+            return Math.min(want, 60);
+        }
+    }
+
+    private MediaCodec configure(int w, int h, int rate) throws IOException {
+        MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+        int r = encoderFps(codec, w, h, rate);
+        // Débit proportionnel aux pixels et aux images : net sans gaspiller le Wi‑Fi.
+        int bitrate = (int) Math.max(4e6, Math.min(24e6, (double) w * h * r * 0.09));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, r);
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+            f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000); // µs, écran immobile
+            f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, r);
+            if (attempt == 0) {
+                f.setInteger(MediaFormat.KEY_PRIORITY, 0);          // temps réel
+                f.setInteger(MediaFormat.KEY_OPERATING_RATE, r);
+                if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            }
+            try {
+                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                String info = "fps=" + r + ";panel=" + Math.round(panelHz) + ";codec=" + codec.getName()
+                        + ";bitrate=" + bitrate + ";lowlatency=" + (attempt == 0);
+                send(4, info.getBytes(StandardCharsets.UTF_8));
+                log("encodeur " + info);
+                return codec;
+            } catch (Exception e) {
+                if (attempt == 1) throw e;
+                codec.reset();
+            }
+        }
+        return codec;
+    }
+
+    /** Encode l'écran virtuel. Recrée l'encodeur quand le Mac change la taille ou la fréquence. */
+    private void encodeLoop() throws Exception {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (running) {
-            int w, h, d;
-            synchronized (lock) { w = width; h = height; d = dpi; restart = false; }
+            int w, h, d, r;
+            synchronized (lock) { w = width; h = height; d = dpi; r = fps; restart = false; }
 
-            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, Math.max(4_000_000, w * h * 6));
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
-            fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000); // µs
-            MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            MediaCodec codec = configure(w, h, r);
             Surface surface = codec.createInputSurface();
             display.resize(w, h, d);
-            if (windows != null) windows.setSize(w, h, d);
             display.setSurface(surface);
+            if (windows != null) windows.setSize(w, h, d);
             codec.start();
 
             synchronized (out) {
@@ -197,8 +301,8 @@ public final class Server {
         }
     }
 
-    /** Messages du Mac : souris, molette, touches, texte, taille. */
-    private void readControl(LocalSocket sock, Input input) {
+    /** Commandes du Mac. */
+    private void readControl(LocalSocket sock, Input input, Clipboard clip) {
         try (DataInputStream in = new DataInputStream(sock.getInputStream())) {
             while (running) {
                 int type = in.readUnsignedByte();
@@ -221,12 +325,9 @@ public final class Server {
                         input.key(action, code, meta);
                         break;
                     }
-                    case 4: { // texte saisi au clavier du Mac
-                        byte[] b = new byte[in.readInt()];
-                        in.readFully(b);
-                        input.text(new String(b, "UTF-8"));
+                    case 4: // texte saisi au clavier du Mac
+                        input.text(readText(in));
                         break;
-                    }
                     case 5: { // nouvelle taille de fenêtre
                         int w = in.readInt(), h = in.readInt(), d = in.readInt();
                         synchronized (lock) {
@@ -234,6 +335,28 @@ public final class Server {
                             height = even(Math.max(400, h));
                             if (d > 0) dpi = d;
                             restart = true;
+                        }
+                        break;
+                    }
+                    case 6: { // presse-papiers du Mac
+                        String t = readText(in);
+                        if (clip != null) clip.set(t);
+                        break;
+                    }
+                    case 7: { // écran du téléphone
+                        boolean on = in.readUnsignedByte() != 0;
+                        panelOff = !on;
+                        Panel.set(on);
+                        break;
+                    }
+                    case 8: { // images par seconde
+                        int r = in.readInt();
+                        synchronized (lock) { fps = Math.max(30, Math.min(144, r)); restart = true; }
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            try {
+                                VirtualDisplay.class.getMethod("setRequestedRefreshRate", float.class)
+                                        .invoke(display, (float) fps);
+                            } catch (Exception ignored) {}
                         }
                         break;
                     }
@@ -245,6 +368,12 @@ public final class Server {
         } catch (IOException e) {
             running = false;
         }
+    }
+
+    private static String readText(DataInputStream in) throws IOException {
+        byte[] b = new byte[in.readInt()];
+        in.readFully(b);
+        return new String(b, StandardCharsets.UTF_8);
     }
 
     static long now() { return SystemClock.uptimeMillis(); }

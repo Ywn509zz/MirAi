@@ -1,0 +1,37 @@
+import Foundation
+
+/// Réglages de la Station, gardés entre deux lancements.
+enum Prefs {
+    private static let d = UserDefaults.standard
+
+    /// Images par seconde demandées (le téléphone plafonne à ce qu'il tient).
+    static var fps: Int {
+        get { d.object(forKey: "fps") as? Int ?? 60 }
+        set { d.set(newValue, forKey: "fps") }
+    }
+
+    /// 0 = Économie (720p max), 1 = Net (1080p max).
+    static var quality: Int {
+        get { d.object(forKey: "quality") as? Int ?? 1 }
+        set { d.set(newValue, forKey: "quality") }
+    }
+
+    /// Éteindre l'écran du téléphone pendant la Station (économise la batterie).
+    static var panelOff: Bool {
+        get { d.object(forKey: "panelOff") as? Bool ?? true }
+        set { d.set(newValue, forKey: "panelOff") }
+    }
+
+    static var showStats: Bool {
+        get { d.bool(forKey: "showStats") }
+        set { d.set(newValue, forKey: "showStats") }
+    }
+
+    static var lastDevice: String? {
+        get { d.string(forKey: "lastDevice") }
+        set { d.set(newValue, forKey: "lastDevice") }
+    }
+
+    /// Largeur maximale envoyée par le téléphone selon la qualité.
+    static var maxWidth: CGFloat { quality == 0 ? 1280 : 1920 }
+}
