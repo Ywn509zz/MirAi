@@ -96,18 +96,18 @@ const input = document.getElementById("chatInput");
 const orb = document.getElementById("somaOrb");
 
 const answers = [
-  [["rin", "bureau", "ordinateur", "pc", "ecran"], "Le mode Rin transforme votre téléphone en ordinateur. Branchez-le en USB‑C ou en Wi‑Fi Direct à un écran ou un PC : vous obtenez des fenêtres, un dock, et le GPU du PC fait les calculs lourds."],
+  [["station", "rin", "bureau", "ordinateur", "pc", "ecran"], "Le mode Station transforme votre téléphone en ordinateur. Branchez-le en USB‑C ou en Wi‑Fi Direct à un écran ou un PC : vous obtenez des fenêtres, un dock, et le GPU du PC fait les calculs lourds."],
   [["donnee", "vie privee", "prive", "cloud", "serveur", "quitte"], "Non. Je tourne directement sur le téléphone, vos conversations et votre contexte restent sur l'appareil."],
   [["noyau", "kernel"], "MirAi utilise un noyau Linux amélioré pour chaque appareil. Il est réglé pour répartir au mieux le travail entre le processeur et la carte graphique de votre téléphone."],
   [["omoi"], "Omoi est le moteur qui me permet de comprendre le contexte : l'app ouverte, l'heure, ce que vous faites."],
   [["dot", "dynamic", "point"], "Le Dynamic Dot est le point en haut de l'écran. Il s'étire pour la musique, les appels ou un minuteur. Il existe déjà en prototype Android, sans root."],
   [["sortie", "quand", "date", "telecharger", "installer", "dispo"], "Pas encore de date. Le Dynamic Dot est testable aujourd'hui, le reste arrive par étapes. Les annonces passent par le Discord."],
   [["qui es", "toi", "soma"], "Je suis Sōma, l'assistant intégré à MirAi. Je fonctionne sur l'appareil, sans connexion."],
-  [["mirai", "c'est quoi", "quoi"], "MirAi est un système Android repensé : animations liquides, Dynamic Dot, une IA locale et le mode Rin."],
+  [["mirai", "c'est quoi", "quoi"], "MirAi est un système Android repensé : animations liquides, Dynamic Dot, une IA locale et le mode Station."],
   [["bonjour", "salut", "hello", "coucou"], "Bonjour. Que voulez-vous savoir sur MirAi ?"],
   [["merci"], "Avec plaisir."],
 ];
-const fallback = "Je n'ai pas de réponse prête pour ça. Essayez une question sur le mode Rin, le Dynamic Dot, le noyau ou vos données.";
+const fallback = "Je n'ai pas de réponse prête pour ça. Essayez une question sur le mode Station, le Dynamic Dot, le noyau ou vos données.";
 
 // Découpe en mots sans accents : "Qu'est-ce" → ["qu", "est", "ce"]
 const words = t => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/[^a-z0-9]+/).filter(Boolean);
@@ -176,7 +176,7 @@ suggestBtns.forEach(b =>
   b.addEventListener("click", () => ask(b.textContent))
 );
 
-/* ---------- Mode Rin : gestionnaire de fenêtres ---------- */
+/* ---------- Mode Station : gestionnaire de fenêtres ---------- */
 const desk = document.getElementById("desk");
 const wins = [...desk.querySelectorAll(".win")];
 const dockBtns = desk.querySelectorAll(".dock button");

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MirAi — le téléphone qui devient votre ordinateur</title>
-  <meta name="description" content="MirAi est un système Android repensé : Dynamic Dot, animations liquides, Sōma, une IA qui tourne sur l'appareil, et le mode Rin pour travailler sur grand écran.">
+  <meta name="description" content="MirAi est un système Android repensé : Dynamic Dot, animations liquides, Sōma, une IA qui tourne sur l'appareil, et le mode Station pour travailler sur grand écran.">
   <link rel="icon" href="assets/logo.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
     <a href="#liquid-drop">Liquid Drop</a>
     <a href="#photos">Photos</a>
     <a href="#soma">Sōma</a>
-    <a href="#rin">Mode Rin</a>
+    <a href="#station">Mode Station</a>
     <a href="#specs">Fiche technique</a>
   </nav>
   <a class="btn btn-ghost" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Rejoindre le Discord</a>
@@ -40,12 +40,12 @@
     <h1>Le téléphone qui devient votre ordinateur.</h1>
     <p class="lede">
       MirAi est un système Android repensé de fond en comble. Une interface qui coule au lieu de sauter,
-      Sōma, une IA qui reste sur l'appareil, et le mode Rin pour brancher votre téléphone sur un écran
+      Sōma, une IA qui reste sur l'appareil, et le mode Station pour brancher votre téléphone sur un écran
       et travailler comme sur un PC.
     </p>
     <div class="actions">
       <a class="btn btn-solid" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Suivre le projet sur Discord</a>
-      <a class="btn btn-ghost" href="#rin">Voir le mode Rin</a>
+      <a class="btn btn-ghost" href="#station">Voir le mode Station</a>
     </div>
   </div>
 
@@ -101,7 +101,7 @@
             <span class="app"><i style="--h:290"></i>Store</span>
             <span class="app"><i style="--h:214"></i>Musique</span>
             <span class="app"><i style="--h:248"></i>Photos</span>
-            <span class="app"><i style="--h:276"></i>Rin</span>
+            <span class="app"><i style="--h:276"></i>Station</span>
             <span class="app"><i style="--h:226"></i>Messages</span>
             <span class="app"><i style="--h:240"></i>Réglages</span>
           </div>
@@ -205,7 +205,7 @@
         <li class="msg soma">Bonjour, je suis Sōma. Posez-moi une question sur MirAi.</li>
       </ol>
       <div class="chat-suggest" id="chatSuggest">
-        <button type="button">C'est quoi le mode Rin ?</button>
+        <button type="button">C'est quoi le mode Station ?</button>
         <button type="button">Mes données quittent-elles le téléphone ?</button>
         <button type="button">Qu'est-ce que le noyau ?</button>
       </div>
@@ -219,10 +219,10 @@
   </div>
 </section>
 
-<!-- RIN -->
-<section class="band rin-band" id="rin">
+<!-- STATION -->
+<section class="band rin-band" id="station">
   <div class="band-head">
-    <h2>Mode Rin</h2>
+    <h2>Mode Station</h2>
     <p>
       Branchez le téléphone en USB‑C ou connectez-le en Wi‑Fi Direct : MirAi passe en bureau,
       avec des fenêtres, un dock, et la carte graphique du PC hôte pour les calculs lourds.
@@ -232,7 +232,7 @@
 
   <div class="desk" id="desk">
     <div class="desk-bar">
-      <span>Rin, connecté en USB‑C</span>
+      <span>Station, connectée en USB‑C</span>
       <span id="deskClock">9:41</span>
     </div>
 
@@ -258,7 +258,7 @@
         <p><b>À faire cette semaine</b></p>
         <p>Tester le Dynamic Dot sur le S7</p>
         <p>Finir les animations de déverrouillage</p>
-        <p>Écrire la doc RinBridge</p>
+        <p>Écrire la doc StationBridge</p>
       </div>
     </article>
 
@@ -306,9 +306,9 @@
     <div><dt>Base</dt><dd>AOSP modifié, noyau amélioré par appareil, ordonnanceur CPU/GPU dynamique</dd></div>
     <div><dt>Affichage</dt><dd>MirAi‑Boost GPU, 120 et 144 Hz, shaders liquides en temps réel</dd></div>
     <div><dt>Sōma</dt><dd>IA locale, gestes prédictifs, répartition des threads selon le contexte</dd></div>
-    <div><dt>Mode Rin</dt><dd>USB‑C ou Wi‑Fi Direct, calcul sur le GPU du PC hôte, multi‑fenêtres</dd></div>
+    <div><dt>Mode Station</dt><dd>USB‑C ou Wi‑Fi Direct, calcul sur le GPU du PC hôte, multi‑fenêtres</dd></div>
     <div><dt>Sécurité</dt><dd>Sandbox renforcée, permissions dynamiques, coffre isolé MirAi‑Vault</dd></div>
-    <div><dt>Développeurs</dt><dd>SDK MirAi UI, API RinBridge, accès aux animations GPU</dd></div>
+    <div><dt>Développeurs</dt><dd>SDK MirAi UI, API StationBridge, accès aux animations GPU</dd></div>
   </dl>
 </section>
 
@@ -328,7 +328,7 @@
     <li><span class="road-state">En conception</span><h3>Sōma</h3><p>Le modèle local et ses accès au système.</p></li>
     <li><span class="road-state">En conception</span><h3>Launcher MirAi</h3><p>Un écran d'accueil pensé autour du Dot.</p></li>
     <li><span class="road-state">En conception</span><h3>Thèmes</h3><p>Couleurs, icônes et fonds assortis au verre.</p></li>
-    <li><span class="road-state">En conception</span><h3>Mode Rin</h3><p>Le bureau, RinBridge et le calcul déporté.</p></li>
+    <li><span class="road-state">En conception</span><h3>Mode Station</h3><p>Le bureau, la liaison avec le PC et le calcul déporté.</p></li>
   </ol>
 </section>
 
