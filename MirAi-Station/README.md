@@ -21,6 +21,14 @@ réseau local), jamais par internet.
   redessinées avec la même forme. Les barres de titre des fenêtres restent
   celles du système (Samsung ou LineageOS).
 
+## Liaison
+
+En Wi‑Fi, adb sert seulement à lancer le serveur : l'image et les commandes passent
+ensuite en direct sur le réseau local (TCP), protégées par un code à usage unique
+transmis par adb. Si ça échoue, ou en USB, tout passe par le tunnel adb.
+Côté Mac, un tampon de lecture affiche les images au rythme où le téléphone les a
+produites, avec un retard qui s'adapte aux à-coups du Wi‑Fi (15 à 80 ms).
+
 ## Ce que fait la V1
 
 - Écran d'accueil sur le Mac : choix du téléphone (USB ou Wi‑Fi local), fluidité

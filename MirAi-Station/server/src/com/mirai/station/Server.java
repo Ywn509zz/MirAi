@@ -7,8 +7,6 @@ import android.hardware.display.VirtualDisplayConfig;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
-import android.net.LocalServerSocket;
-import android.net.LocalSocket;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Range;
@@ -53,6 +51,8 @@ public final class Server {
     private DataOutputStream out;
     private boolean panelOff;
     private boolean boost = true;
+    private int tcpPort;
+    private String token = "";
     private Perf perf;
     private float panelHz = 60;
 
@@ -69,20 +69,23 @@ public final class Server {
                 case "fps": s.fps = Integer.parseInt(v); break;
                 case "panel": s.panelOff = v.equals("off"); break;
                 case "perf": s.boost = !v.equals("off"); break;
+                case "tcp": s.tcpPort = Integer.parseInt(v); break;
+                case "token": s.token = v; break;
                 default: break;
             }
+        }
+        if (s.tcpPort > 0 && s.token.length() < 16) {
+            log("liaison directe refusée : code d'accès manquant");
+            return;
         }
         s.run();
     }
 
     private void run() throws Exception {
         width = even(width); height = even(height);
-        LocalServerSocket server = new LocalServerSocket(SOCKET);
-        log("en attente du Mac sur " + SOCKET);
-        LocalSocket video = server.accept();
-        LocalSocket control = server.accept();
-        server.close();
-        log("Mac connecté");
+        Channel[] links = Channel.accept(tcpPort, token);
+        Channel video = links[0], control = links[1];
+        log("Mac connecté" + (tcpPort > 0 ? " en direct" : " par adb"));
 
         Context ctx = Sys.context();
         DisplayManager dm = DisplayManager.class.getDeclaredConstructor(Context.class).newInstance(ctx);
@@ -99,7 +102,7 @@ public final class Server {
         windows = new Windows(displayId);
         daemon(windows, "station-windows");
 
-        out = new DataOutputStream(video.getOutputStream());
+        out = new DataOutputStream(new java.io.BufferedOutputStream(video.out, 64 * 1024));
         Input input = new Input(displayId);
 
         Clipboard clip = null;
@@ -124,7 +127,8 @@ public final class Server {
             if (perf != null) perf.restore();
             if (windows != null) windows.publish("");
             display.release();
-            try { video.close(); control.close(); } catch (IOException ignored) {}
+            video.close();
+            control.close();
             log("écran virtuel fermé");
             System.exit(0);
         }
@@ -307,8 +311,8 @@ public final class Server {
     }
 
     /** Commandes du Mac. */
-    private void readControl(LocalSocket sock, Input input, Clipboard clip) {
-        try (DataInputStream in = new DataInputStream(sock.getInputStream())) {
+    private void readControl(Channel sock, Input input, Clipboard clip) {
+        try (DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(sock.in))) {
             while (running) {
                 int type = in.readUnsignedByte();
                 switch (type) {

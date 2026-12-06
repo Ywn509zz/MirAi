@@ -46,7 +46,9 @@ final class StationView: NSView {
     }
 
     func updateStats(fps: Int, max: Int, mbps: Double) {
-        stats.stringValue = String(format: "  %d i/s  (max %d)   ·   %.1f Mb/s  ", fps, max, mbps)
+        let link = session?.linkKind == "direct" ? "Wi‑Fi direct" : "adb"
+        stats.stringValue = String(format: "  %d i/s  (max %d)  ·  %.1f Mb/s  ·  tampon %.0f ms  ·  %@  ",
+                                   fps, max, mbps, display.bufferDelay * 1000, link)
     }
 
     required init?(coder: NSCoder) { fatalError() }

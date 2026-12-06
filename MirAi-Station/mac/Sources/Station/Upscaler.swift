@@ -54,7 +54,77 @@ final class Upscaler: CAOpenGLLayer {
 
     // MARK: Décodage (VideoToolbox)
 
-    func decode(_ sample: CMSampleBuffer) {
+    // MARK: Tampon de lecture
+    //
+    // Le Wi‑Fi livre les images par à-coups. Plutôt que d'afficher chaque image dès qu'elle
+    // arrive, on l'affiche au rythme où le téléphone l'a produite (son horodatage), avec un
+    // petit retard qui s'adapte aux à-coups mesurés (15 à 80 ms).
+
+    private struct Frame { let pts: Double; let buffer: CVPixelBuffer }
+    private var queue: [Frame] = []
+    private var offsets: [Double] = []          // arrivée − horodatage téléphone, récents
+    private var minOffset = Double.infinity
+    private var delay = 0.03
+    private var lastPts = -1.0
+    private var link: CVDisplayLink?
+
+    /// Image reçue du téléphone (pts en µs, horloge de l'encodeur).
+    func decode(_ sample: CMSampleBuffer, pts: Int64) {
+        let ptsSec = Double(pts) / 1e6
+        let arrival = CACurrentMediaTime()
+        frameLock.lock()
+        if lastPts >= 0 && (ptsSec < lastPts || ptsSec - lastPts > 2) {
+            // Encodeur relancé (nouvelle taille…) : on repart de zéro.
+            offsets.removeAll(); queue.removeAll(); minOffset = .infinity
+        }
+        lastPts = ptsSec
+        let off = arrival - ptsSec
+        offsets.append(off)
+        if offsets.count > 150 { offsets.removeFirst(offsets.count - 150) }
+        minOffset = offsets.min() ?? off
+        // Retard visé : 90e centile des à-coups récents.
+        let jitter = offsets.map { $0 - minOffset }.sorted()
+        let p90 = jitter[min(jitter.count - 1, Int(Double(jitter.count) * 0.9))]
+        let target = min(0.08, max(0.015, p90 + 0.004))
+        delay += (target - delay) * (target > delay ? 0.3 : 0.02)   // monte vite, redescend doucement
+        frameLock.unlock()
+        startLinkIfNeeded()
+        decodeFrame(sample, pts: pts)
+    }
+
+    private func startLinkIfNeeded() {
+        guard link == nil else { return }
+        var l: CVDisplayLink?
+        CVDisplayLinkCreateWithActiveCGDisplays(&l)
+        guard let l else { return }
+        CVDisplayLinkSetOutputHandler(l) { [weak self] _, _, _, _, _ in
+            self?.tick()
+            return kCVReturnSuccess
+        }
+        CVDisplayLinkStart(l)
+        link = l
+    }
+
+    deinit { if let link { CVDisplayLinkStop(link) } }
+
+    /// À chaque rafraîchissement de l'écran du Mac : l'image dont l'heure est venue.
+    private func tick() {
+        let now = CACurrentMediaTime()
+        frameLock.lock()
+        guard minOffset.isFinite, !queue.isEmpty else { frameLock.unlock(); return }
+        let due = now - minOffset - delay
+        // Une image par rafraîchissement, dans l'ordre : aucune image sautée tant qu'on suit.
+        // On ne saute que si plus de deux images sont déjà en retard (rattrapage).
+        let late = queue.prefix { $0.pts <= due }.count
+        guard late > 0 else { frameLock.unlock(); return }
+        let pick = late > 2 ? late - 2 : 0
+        let frame = queue[pick]
+        queue.removeFirst(pick + 1)
+        frameLock.unlock()
+        present(frame.buffer)
+    }
+
+    private func decodeFrame(_ sample: CMSampleBuffer, pts: Int64) {
         guard let f = CMSampleBufferGetFormatDescription(sample) else { return }
         if format == nil || !CMFormatDescriptionEqual(format!, otherFormatDescription: f) {
             if let s = session { VTDecompressionSessionInvalidate(s) }
@@ -66,10 +136,11 @@ final class Upscaler: CAOpenGLLayer {
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
             var cb = VTDecompressionOutputCallbackRecord(
-                decompressionOutputCallback: { refcon, _, status, _, image, _, _ in
+                decompressionOutputCallback: { refcon, frameRef, status, _, image, _, _ in
                     if status != noErr { dbg("VT erreur \(status)") }
                     guard status == noErr, let image, let refcon else { return }
-                    Unmanaged<Upscaler>.fromOpaque(refcon).takeUnretainedValue().present(image)
+                    let pts = Double(Int(bitPattern: frameRef) - 1) / 1e6
+                    Unmanaged<Upscaler>.fromOpaque(refcon).takeUnretainedValue().decoded(image, pts: pts)
                 },
                 decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
             VTDecompressionSessionCreate(allocator: nil, formatDescription: f, decoderSpecification: nil,
@@ -78,11 +149,20 @@ final class Upscaler: CAOpenGLLayer {
         }
         guard let session else { return }
         VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
-                                          flags: [._EnableAsynchronousDecompression], frameRefcon: nil,
+                                          flags: [._EnableAsynchronousDecompression],
+                                          frameRefcon: UnsafeMutableRawPointer(bitPattern: Int(pts) + 1),
                                           infoFlagsOut: nil)
     }
 
-    /// Nouvelle image décodée : on garde la plus récente et on demande un dessin (un seul en attente).
+    /// Image décodée : rangée dans le tampon (ou affichée tout de suite sans horloge d'écran).
+    private func decoded(_ buffer: CVPixelBuffer, pts: Double) {
+        guard link != nil else { present(buffer); return }
+        frameLock.lock()
+        queue.append(Frame(pts: pts, buffer: buffer))
+        frameLock.unlock()
+    }
+
+    /// Image à afficher maintenant : on demande un dessin (un seul en attente).
     private func present(_ buffer: CVPixelBuffer) {
         frameLock.lock()
         nDecoded += 1
@@ -100,8 +180,11 @@ final class Upscaler: CAOpenGLLayer {
         }
     }
 
+    /// Retard actuel du tampon (pour les statistiques).
+    var bufferDelay: Double { frameLock.lock(); defer { frameLock.unlock() }; return delay }
+
     func reset() {
-        frameLock.lock(); pending = nil; frameLock.unlock()
+        frameLock.lock(); pending = nil; queue.removeAll(); frameLock.unlock()
         if let s = session { VTDecompressionSessionWaitForAsynchronousFrames(s) }
     }
 

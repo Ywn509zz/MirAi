@@ -8,10 +8,14 @@ import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
 
-let port = Int(ProcessInfo.processInfo.environment["PORT"] ?? "27183")!
-guard let v = Socket(port: port) else { fatalError("pas de vidéo") }
+let env = ProcessInfo.processInfo.environment
+let port = Int(env["PORT"] ?? "27183")!
+let host = env["HOST"] ?? "127.0.0.1"
+guard let v = Socket(port: port, host: host) else { fatalError("pas de vidéo") }
+if let t = env["TOKEN"] { v.write(Data(t.utf8)) }
 Thread.sleep(forTimeInterval: 0.15)
-guard let c = Socket(port: port) else { fatalError("pas de commandes") }
+guard let c = Socket(port: port, host: host) else { fatalError("pas de commandes") }
+if let t = env["TOKEN"] { c.write(Data(t.utf8)) }
 
 let lock = NSLock()
 var frames = 0

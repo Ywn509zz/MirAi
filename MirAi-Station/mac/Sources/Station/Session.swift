@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import AVFoundation
 
 /// Une connexion au téléphone : serveur, vidéo, commandes, presse-papiers.
@@ -33,37 +34,84 @@ final class Session {
         maxFps = device.refresh
     }
 
+    /// Liaison utilisée : « direct » (Wi‑Fi local, sans adb pour l'image) ou « adb ».
+    private(set) var linkKind = "adb"
+
     func start() {
         let size = view.wantedSize()
         guard let jar = Bundle.main.url(forResource: "mirai-station", withExtension: "jar") else {
             onEnd?("Serveur Station introuvable dans l'app."); return
         }
-        let args = ["w=\(size.w)", "h=\(size.h)", "dpi=\(size.dpi)", "fps=\(Prefs.fps)",
+        let base = ["w=\(size.w)", "h=\(size.h)", "dpi=\(size.dpi)", "fps=\(Prefs.fps)",
                     "panel=\(Prefs.panelOff ? "off" : "on")", "perf=\(Prefs.boost ? "on" : "off")"]
-        let ready = DispatchSemaphore(value: 0)
-        var signaled = false
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            do {
-                server = try adb.startServer(on: device, jar: jar, port: port, args: args) { line in
-                    print(line)
-                    if line.contains("en attente du Mac") && !signaled { signaled = true; ready.signal() }
+            // En Wi‑Fi : liaison directe (le téléphone écoute sur le réseau local, protégé par
+            // un code à usage unique). Sinon, ou si elle échoue : tunnel adb.
+            if device.wireless, let ip = phoneAddress() {
+                let token = randomToken()
+                if let links = launch(jar, base + ["tcp=\(directPort)", "token=\(token)"],
+                                      connect: { Socket(port: self.directPort, host: ip) }, token: token) {
+                    linkKind = "direct"
+                    run(links)
+                    return
                 }
-            } catch {
-                end("Impossible de lancer adb : \(error.localizedDescription)")
-                return
+                print("[station] liaison directe impossible, passage par adb")
             }
-            if ready.wait(timeout: .now() + 12) == .timedOut {
+            adb.run(["-s", device.serial, "forward", "tcp:\(port)", "localabstract:mirai_station"])
+            if let links = launch(jar, base, connect: { Socket(port: self.port) }, token: nil) {
+                linkKind = "adb"
+                run(links)
+            } else {
                 end("Le téléphone ne répond pas. Vérifiez que l'app MirAi est installée.")
-                return
             }
-            guard let v = Socket(port: port) else { end("Connexion vidéo refusée."); return }
-            Thread.sleep(forTimeInterval: 0.1)
-            guard let c = Socket(port: port) else { end("Connexion des commandes refusée."); return }
-            video = v
-            control = c
-            DispatchQueue.main.async { self.startStats() }
-            readVideo(v)
         }
+    }
+
+    private let directPort = 27184
+
+    private func run(_ links: (Socket, Socket)) {
+        video = links.0
+        control = links.1
+        DispatchQueue.main.async { self.startStats() }
+        readVideo(links.0)
+    }
+
+    /// Lance le serveur et ouvre les deux connexions (vidéo puis commandes).
+    private func launch(_ jar: URL, _ args: [String], connect: @escaping () -> Socket?,
+                        token: String?) -> (Socket, Socket)? {
+        let ready = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var signaled = false
+        server?.terminate()
+        do {
+            server = try adb.startServer(on: device, jar: jar, port: port, args: args) { line in
+                print(line)
+                lock.lock(); defer { lock.unlock() }
+                if line.contains("en attente du Mac") && !signaled { signaled = true; ready.signal() }
+            }
+        } catch {
+            return nil
+        }
+        if ready.wait(timeout: .now() + 12) == .timedOut { return nil }
+        guard let v = connect() else { return nil }
+        if let token { v.write(Data(token.utf8)) }
+        Thread.sleep(forTimeInterval: 0.1)
+        guard let c = connect() else { v.shutdown(); return nil }
+        if let token { c.write(Data(token.utf8)) }
+        return (v, c)
+    }
+
+    /// Adresse IPv4 du téléphone sur le Wi‑Fi.
+    private func phoneAddress() -> String? {
+        let out = adb.run(["-s", device.serial, "shell", "ip -4 addr show wlan0"])
+        guard let r = out.range(of: #"inet (\d+\.\d+\.\d+\.\d+)"#, options: .regularExpression) else { return nil }
+        return String(out[r].dropFirst(5))
+    }
+
+    private func randomToken() -> String {
+        var b = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, b.count, &b)
+        return b.map { String(format: "%02x", $0) }.joined()
     }
 
     private func end(_ reason: String) {
@@ -79,7 +127,7 @@ final class Session {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.onStats?(self.frames, Double(self.bytes) * 8 / 1e6)
-            dbg("reçues \(self.frames)/s")
+            dbg(String(format: "reçues %d/s, tampon %.0f ms", self.frames, self.view.display.bufferDelay * 1000))
             self.frames = 0
             self.bytes = 0
         }
@@ -119,7 +167,7 @@ final class Session {
             default:
                 guard let sample = decoder.sample(body) else { continue }
                 let n = size
-                view.display.decode(sample)
+                view.display.decode(sample, pts: head.be(1, Int64.self))
                 DispatchQueue.main.async {
                     self.frames += 1
                     self.bytes += n

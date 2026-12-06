@@ -109,7 +109,6 @@ final class Adb {
         let remote = "/data/local/tmp/mirai-station.jar"
         run(["-s", d.serial, "shell", "pkill -f com.mirai.station.Server"])
         run(["-s", d.serial, "push", jar.path, remote])
-        run(["-s", d.serial, "forward", "tcp:\(port)", "localabstract:mirai_station"])
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
