@@ -39,10 +39,13 @@ final class Upscaler: CAOpenGLLayer {
     private var fboSize = CGSize.zero
     private var current: CVOpenGLTexture?
     private var lastBuffer: CVPixelBuffer?
+    // Mesures (STATION_DEBUG)
+    private var nDecoded = 0, nDrawn = 0, drawTime = 0.0, statT = CFAbsoluteTimeGetCurrent()
 
     override init() {
         super.init()
         isAsynchronous = false
+        isOpaque = true                 // rien à mélanger derrière : moins de travail pour macOS
         needsDisplayOnBoundsChange = true
         backgroundColor = NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
     }
@@ -82,12 +85,18 @@ final class Upscaler: CAOpenGLLayer {
     /// Nouvelle image décodée : on garde la plus récente et on demande un dessin (un seul en attente).
     private func present(_ buffer: CVPixelBuffer) {
         frameLock.lock()
+        nDecoded += 1
         pending = buffer
         let schedule = !drawScheduled
         drawScheduled = true
         frameLock.unlock()
-        if schedule {
-            DispatchQueue.main.async { [weak self] in self?.setNeedsDisplay() }
+        guard schedule else { return }
+        // Le drapeau est levé dès l'arrivée sur le fil principal (et non dans draw) :
+        // si macOS saute un dessin (fenêtre cachée…), la demande suivante repart quand même.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.frameLock.lock(); self.drawScheduled = false; self.frameLock.unlock()
+            self.setNeedsDisplay()
         }
     }
 
@@ -116,6 +125,15 @@ final class Upscaler: CAOpenGLLayer {
 
     override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
                        forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer {
+            nDrawn += 1
+            drawTime += CFAbsoluteTimeGetCurrent() - t0
+            if debugOn && t0 - statT >= 1 {
+                dbg(String(format: "décodées %d, dessinées %d, dessin moy %.1f ms", nDecoded, nDrawn, drawTime / Double(max(1, nDrawn)) * 1000))
+                nDecoded = 0; nDrawn = 0; drawTime = 0; statT = t0
+            }
+        }
         CGLSetCurrentContext(ctx)
         // La couche dessine dans son propre framebuffer (pas le 0) : on le garde pour l'étape finale.
         var screen: GLint = 0
@@ -125,7 +143,6 @@ final class Upscaler: CAOpenGLLayer {
         frameLock.lock()
         let buffer = pending
         pending = nil
-        drawScheduled = false
         frameLock.unlock()
         if let buffer { upload(buffer) }
 

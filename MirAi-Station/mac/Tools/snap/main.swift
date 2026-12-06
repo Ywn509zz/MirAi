@@ -15,6 +15,8 @@ guard let c = Socket(port: port) else { fatalError("pas de commandes") }
 
 let lock = NSLock()
 var frames = 0
+var arrivals: [(Double, Int64)] = []   // (heure de réception, pts du téléphone en µs)
+var recording = false
 var last: CVImageBuffer?
 var session: VTDecompressionSession?
 let video = Video()
@@ -38,7 +40,11 @@ Thread.detachNewThread {
             print(head[0] == 4 ? "infos" : "presse-papiers", String(decoding: body, as: UTF8.self))
             continue
         }
-        if head[0] == 0 || head[0] == 2 { lock.lock(); frames += 1; lock.unlock() }
+        if head[0] == 0 || head[0] == 2 {
+            lock.lock(); frames += 1
+            if recording { arrivals.append((CFAbsoluteTimeGetCurrent(), head.be(1, Int64.self))) }
+            lock.unlock()
+        }
         if head[0] == 1 {
             if video.config(body), let f = video.format { makeSession(f) }
         } else if head[0] != 3, let s = video.sample(body), let session {
@@ -124,6 +130,33 @@ while let line = readLine() {
         }
         lock.lock(); let f = frames; lock.unlock()
         print(String(format: "images/s : %.1f", Double(f) / Date().timeIntervalSince(t0)))
+    case "jitter": // jitter x y secondes : défile et mesure la régularité (téléphone vs réception)
+        lock.lock(); arrivals = []; recording = true; lock.unlock()
+        let t0 = Date()
+        var dir: Float = -1, i = 0
+        while Date().timeIntervalSince(t0) < Double(n[2]) {
+            var m = Msg(2); m.i32(n[0]); m.i32(n[1]); m.f32(0); m.f32(dir * 0.6); send(m)
+            i += 1
+            if i % 60 == 0 { dir = -dir }
+            usleep(12_000)
+        }
+        lock.lock(); recording = false; let a = arrivals; lock.unlock()
+        func stats(_ v: [Double]) -> String {
+            guard !v.isEmpty else { return "-" }
+            let s = v.sorted()
+            let mean = v.reduce(0, +) / Double(v.count)
+            let p95 = s[min(s.count - 1, Int(Double(s.count) * 0.95))]
+            let gaps = v.filter { $0 > 50 }.count
+            return String(format: "moy %.1f ms, p95 %.1f ms, max %.1f ms, trous >50 ms : %d", mean, p95, s.last!, gaps)
+        }
+        var net: [Double] = [], enc: [Double] = []
+        for k in 1..<max(1, a.count) {
+            net.append((a[k].0 - a[k - 1].0) * 1000)
+            enc.append(Double(a[k].1 - a[k - 1].1) / 1000)
+        }
+        print(String(format: "images : %d (%.1f i/s)", a.count, Double(a.count) / Double(n[2])))
+        print("téléphone : " + stats(enc))
+        print("réception : " + stats(net))
     case "clip":
         var m = Msg(6); m.bytes(Data(line.dropFirst(5).utf8)); send(m)
     case "panel":

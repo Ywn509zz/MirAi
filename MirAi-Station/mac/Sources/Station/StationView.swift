@@ -40,7 +40,10 @@ final class StationView: NSView {
         ])
     }
 
-    func showStats(_ on: Bool) { stats.isHidden = !on }
+    func showStats(_ on: Bool) {
+        stats.isHidden = !on
+        stats.layer?.isHidden = !on
+    }
 
     func updateStats(fps: Int, max: Int, mbps: Double) {
         stats.stringValue = String(format: "  %d i/s  (max %d)   ·   %.1f Mb/s  ", fps, max, mbps)
@@ -54,6 +57,8 @@ final class StationView: NSView {
     func setStatus(_ s: String?) {
         status.stringValue = s ?? ""
         status.isHidden = s == nil
+        // Une fois la vidéo là, plus aucun calque par-dessus : macOS n'a qu'une surface à afficher.
+        layer?.backgroundColor = s == nil ? nil : NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
     }
 
     override func layout() {

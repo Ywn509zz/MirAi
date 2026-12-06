@@ -79,6 +79,7 @@ final class Session {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.onStats?(self.frames, Double(self.bytes) * 8 / 1e6)
+            dbg("reçues \(self.frames)/s")
             self.frames = 0
             self.bytes = 0
         }
@@ -126,11 +127,32 @@ final class Session {
                         first = false
                         self.view.setStatus(nil)
                         self.onReady?()
+                        self.autoScrollIfAsked()
                     }
                 }
             }
         }
         end("Connexion au téléphone perdue.")
+    }
+
+    /// Test (STATION_AUTOSCROLL=1) : ouvre la 1re app du dock et la fait défiler en continu.
+    private func autoScrollIfAsked() {
+        guard ProcessInfo.processInfo.environment["STATION_AUTOSCROLL"] != nil else { return }
+        DispatchQueue.global().async { [weak self] in
+            Thread.sleep(forTimeInterval: 2)
+            guard let self else { return }
+            let w = Int32(self.videoSize.width), h = Int32(self.videoSize.height)
+            let k = Float(w) / 1280
+            let x = Int32(Float(640) * k), y = Int32(Float(732) * Float(h) / 780)
+            self.mouse(2, x, y, 0); self.mouse(0, x, y, 1); self.mouse(1, x, y, 0)
+            Thread.sleep(forTimeInterval: 2.5)
+            var dir: Float = -1
+            for i in 0..<2000 where !self.closed {
+                self.scroll(w / 2, h / 2, 0, dir * 0.6)
+                if i % 60 == 59 { dir = -dir }
+                usleep(12_000)
+            }
+        }
     }
 
     private func send(_ m: Msg) {
