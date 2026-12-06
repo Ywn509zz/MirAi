@@ -24,6 +24,7 @@
   <nav class="top-nav" aria-label="Sections">
     <a href="#dot">Dynamic Dot</a>
     <a href="#verre">Verre liquide</a>
+    <a href="#photos">Photos</a>
     <a href="#soma">Sōma</a>
     <a href="#rin">Mode Rin</a>
     <a href="#specs">Fiche technique</a>
@@ -150,25 +151,14 @@
     </div>
   </div>
 
-  <div class="shots shots-dot">
-    <figure><img src="assets/shot-dot-music.jpg" alt="Dynamic Dot sur un Galaxy A52 : pochette du morceau à gauche, égaliseur à droite, autour de la caméra" loading="lazy"><figcaption>Musique, sur le vrai son : l'égaliseur suit les basses et les aigus, aux couleurs de la pochette.</figcaption></figure>
-    <figure><img src="assets/shot-dot-faceid.jpg" alt="Dynamic Dot pendant la reconnaissance faciale : visage à gauche, cadenas à droite" loading="lazy"><figcaption>Reconnaissance faciale : le visage cherche, le cadenas s'ouvre quand c'est bon, le visage dit non quand ça rate.</figcaption></figure>
-  </div>
-
   <ul class="feats">
-    <li><b>Toucher</b> une activité ouvre son app, qui sort du Dot. <b>Rester appuyé</b> la déplie.</li>
-    <li><b>Glisser vers le haut</b> la replie en suivant le doigt ; toucher ailleurs la referme.</li>
-    <li>Ressorts façon Dynamic Island, à la fréquence maximale de l'écran (90 Hz sur l'A52).</li>
-    <li>Cadenas sur l'écran verrouillé et en Always On Display, point vert quand la caméra avant filme.</li>
-    <li>Se cache dans les jeux et les vidéos en plein écran, se couche sur la caméra en paysage.</li>
-    <li>Les icônes de la barre d'état s'écartent pour lui laisser la place.</li>
+    <li><b>Toucher</b> ouvre l'app, qui sort du Dot.</li>
+    <li><b>Rester appuyé</b> le déplie, <b>glisser vers le haut</b> le replie.</li>
+    <li>Égaliseur qui suit le son, aux couleurs de la pochette.</li>
+    <li>Face ID et cadenas sur l'écran verrouillé.</li>
   </ul>
 
-  <p class="note">
-    Disponible maintenant : module LSPosed (téléphone rooté avec Magisk et Vector), testé sur
-    Galaxy S7 sous LineageOS 21 et Galaxy A52 sous UN1CA (One UI 8).
-    <a href="https://github.com/Ywn509zz/MirAi/releases/latest">Télécharger le module</a>.
-  </p>
+  <p class="note"><a href="https://github.com/Ywn509zz/MirAi/releases/latest">Télécharger le module</a></p>
 </section>
 
 <!-- VERRE LIQUIDE -->
@@ -176,16 +166,24 @@
   <div class="band-head">
     <h2>Verre liquide</h2>
     <p>
-      Les volets de notifications et de réglages deviennent du verre : le fond reste visible,
-      flouté en direct, et chaque carte réfracte ce qu'il y a derrière. Le rendu de chaque système
-      est gardé — les couleurs One UI restent les couleurs One UI.
+      Les volets deviennent du verre. Le fond reste visible, flouté en direct,
+      et chaque carte réfracte ce qu'il y a derrière elle.
     </p>
   </div>
+</section>
 
-  <div class="shots shots-glass">
-    <figure><img src="assets/shot-oneui-reglages.jpg" alt="Volet des réglages One UI avec tuiles et curseurs en verre liquide" loading="lazy"><figcaption>One UI 8 : tuiles, curseurs et blocs en verre.</figcaption></figure>
-    <figure><img src="assets/shot-oneui-notifs.jpg" alt="Volet des notifications One UI sur un fond flouté en direct" loading="lazy"><figcaption>One UI 8 : un flou plus doux, en direct, à la place de l'image figée.</figcaption></figure>
-    <figure><img src="assets/shot-lineage-volet.jpg" alt="Volet LineageOS avec tuiles et notifications en verre sur un fond flouté" loading="lazy"><figcaption>LineageOS 21 : plus de voile noir, le fond flouté apparaît sous le volet.</figcaption></figure>
+<!-- PHOTOS -->
+<section class="band photos-band" id="photos">
+  <div class="band-head">
+    <h2>Sur de vrais appareils</h2>
+    <p>Captures prises sur nos téléphones de test, sans retouche.</p>
+  </div>
+
+  <div class="gallery">
+    <figure class="g-wide"><img src="assets/shot-dot-music.jpg" alt="Le Dynamic Dot avec la pochette du morceau et l'égaliseur, autour de la caméra" loading="lazy"><figcaption><b>Dynamic Dot, musique</b><span>Galaxy A52 · One UI 8</span></figcaption></figure>
+    <figure class="g-wide"><img src="assets/shot-dot-faceid.jpg" alt="Le Dynamic Dot pendant la reconnaissance faciale, avec le cadenas" loading="lazy"><figcaption><b>Dynamic Dot, Face ID</b><span>Galaxy A52 · One UI 8</span></figcaption></figure>
+    <figure><img src="assets/shot-oneui-notifs.jpg" alt="Volet des notifications en verre liquide sur un fond flouté" loading="lazy"><figcaption><b>Notifications en verre</b><span>Galaxy A52 · One UI 8</span></figcaption></figure>
+    <figure><img src="assets/shot-lineage-volet.jpg" alt="Volet avec tuiles et notifications en verre sur un fond flouté" loading="lazy"><figcaption><b>Volet en verre</b><span>Galaxy S7 · LineageOS 21</span></figcaption></figure>
   </div>
 </section>
 
@@ -322,8 +320,8 @@
   </div>
 
   <ol class="road">
-    <li class="is-live"><span class="road-state">Disponible</span><h3>Dynamic Dot</h3><p>Module LSPosed pour LineageOS et One UI : activités, Face ID, cadenas, égaliseur sur le son.</p></li>
-    <li class="is-live"><span class="road-state">Disponible</span><h3>Verre liquide</h3><p>Volets, tuiles et cartes en verre, flou en direct, sur les volets d'origine.</p></li>
+    <li class="is-live"><span class="road-state">Disponible</span><h3>Dynamic Dot</h3><p>Musique, appels, minuteurs, Face ID.</p></li>
+    <li class="is-live"><span class="road-state">Disponible</span><h3>Verre liquide</h3><p>Volets et cartes en verre, flou en direct.</p></li>
     <li><span class="road-state">En conception</span><h3>Sōma</h3><p>Le modèle local et ses accès au système.</p></li>
     <li><span class="road-state">En conception</span><h3>Mode Rin</h3><p>Le bureau, RinBridge et le calcul déporté.</p></li>
   </ol>
