@@ -16,5 +16,6 @@ MirAi-DynamicDot/install/
 MirAi-DynamicDot/demo/
 MirAi-Station/server/build/
 MirAi-Station/mac/build/
+MirAi-Station/windows/build/
 .DS_Store
 site/.vercel/
