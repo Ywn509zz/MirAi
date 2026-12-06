@@ -106,6 +106,13 @@ void DrawHome(Ui& ui, ID2D1RenderTarget* rt, ID2D1Bitmap* logo, const HomeState&
 
     // Téléphones
     ui.text(rt, L"Téléphones", 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, Palette::muted, { L, y, R, y + 18 });
+    {   // Lien « Associer un téléphone » (débogage sans fil, code à 6 chiffres)
+        D2D1_RECT_F link{ R - 190, y - 4, R, y + 18 };
+        ui.text(rt, L"+  Associer un téléphone", 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                st.hover == kPair ? D2D1_COLOR_F{ 0.95f, 0.8f, 1, 1 } : Palette::lilac,
+                { link.left, link.top + 4, link.right, link.bottom }, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        hits.push_back({ link, kPair });
+    }
     y += 26;
     if (st.devices.empty()) {
         ui.text(rt, st.adbMissing ? L"adb introuvable. Installez les outils Android (platform-tools)."

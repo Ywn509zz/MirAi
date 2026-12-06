@@ -20,7 +20,7 @@ struct Hit { D2D1_RECT_F r; int id; };
 // Identifiants des zones cliquables de l'accueil
 enum : int {
     kCard = 100, kFps = 200, kQuality = 300, kRender = 400,
-    kPanel = 500, kBoost = 501, kConnect = 600,
+    kPanel = 500, kBoost = 501, kConnect = 600, kPair = 700,
 };
 
 struct HomeState {

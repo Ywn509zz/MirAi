@@ -1,4 +1,5 @@
 // MirAi Station pour Windows — fenêtres, souris, clavier, plein écran, mode test.
+#include "pair.h"
 #include "session.h"
 #include "ui.h"
 
@@ -119,6 +120,9 @@ static void HomeClick(int id, bool dbl) {
         g_prefs.panelOff = !g_prefs.panelOff;
     } else if (id == kBoost) {
         g_prefs.boost = !g_prefs.boost;
+    } else if (id == kPair) {
+        ShowPairWindow(g_inst, g_home, g_adb);
+        return;
     } else if (id == kConnect) {
         Connect();
         return;
@@ -243,6 +247,9 @@ static LRESULT CALLBACK HomeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
+    case WM_PAIR_DONE:
+        RefreshDevices();
+        return 0;
     case WM_CLOSE:
         PostQuitMessage(0);
         return 0;
@@ -627,6 +634,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0)) {
+        HWND pw = FindWindowW(L"MirAiPair", nullptr);
+        if (pw && IsDialogMessageW(pw, &m)) continue;   // Tab et Entrée dans la fenêtre d'association
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
