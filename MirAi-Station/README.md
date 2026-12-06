@@ -16,6 +16,10 @@ réseau local), jamais par internet.
   fenêtre redimensionne le bureau.
 - **Bureau** : `DesktopActivity` dans l'app MirAi (`MirAi-DynamicDot`), avec
   fond MirAi, barre du haut, dock en verre et menu d'apps avec recherche.
+  Identique sur tous les téléphones : polices MirAi intégrées (Unbounded et
+  Varela Round, licence OFL dans `assets/licenses/`), tailles en dp, icônes
+  redessinées avec la même forme. Les barres de titre des fenêtres restent
+  celles du système (Samsung ou LineageOS).
 
 ## Ce que fait la V1
 

@@ -9,7 +9,14 @@ import android.content.pm.LauncherApps
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.provider.Settings
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -57,6 +64,12 @@ class DesktopActivity : Activity() {
     private val tasksObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = readRunning()
     }
+
+    // Polices MirAi (Varela Round pour le texte, Unbounded pour la marque) : le bureau est
+    // identique sur tous les téléphones, quelle que soit la police du système.
+    private val textFont: Typeface by lazy { resources.getFont(R.font.mirai_text) }
+    private val displayFont: Typeface by lazy { resources.getFont(R.font.mirai_display) }
+    private val iconCache = HashMap<String, Drawable>()
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
     private fun dp(v: Int) = dp(v.toFloat()).toInt()
@@ -134,10 +147,12 @@ class DesktopActivity : Activity() {
         setStroke(dp(1), Color.argb(0x2E, 220, 228, 255))
     }
 
+    // Tailles en dp (pas en sp) : la taille de police réglée sur le téléphone ne change pas le bureau.
     private fun label(text: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
         this.text = text
+        typeface = textFont
         setTextColor(color)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, size)
         isSingleLine = true
     }
 
@@ -150,7 +165,7 @@ class DesktopActivity : Activity() {
             setPadding(dp(16), 0, dp(16), 0)
             setBackgroundColor(0x66030418)
         }
-        bar.addView(label("MirAi", 13f).apply { paint.isFakeBoldText = true })
+        bar.addView(label("MirAi", 12.5f).apply { typeface = displayFont })
         bar.addView(label("  Station", 13f, 0xADDCE4FF.toInt()))
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         clock = label("", 13f)
@@ -197,7 +212,7 @@ class DesktopActivity : Activity() {
     private fun appIcon(info: LauncherActivityInfo, size: Int, open: Boolean): View {
         val frame = FrameLayout(this)
         frame.addView(ImageView(this).apply {
-            setImageDrawable(info.getBadgedIcon(0))
+            setImageDrawable(icon(info))
             setPadding(dp(5), dp(5), dp(5), dp(5))
             contentDescription = info.label
             tooltipText = info.label
@@ -219,6 +234,41 @@ class DesktopActivity : Activity() {
         return frame
     }
 
+    /**
+     * Icône redessinée avec la forme MirAi (carré arrondi) : Samsung et LineageOS
+     * appliquent chacun leur propre forme, le bureau les rend identiques.
+     */
+    private fun icon(info: LauncherActivityInfo): Drawable {
+        val key = info.componentName.flattenToShortString()
+        iconCache[key]?.let { return it }
+        val src = info.getIcon(0)
+        val size = dp(96)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val r = size * 0.23f
+        val clip = Path().apply { addRoundRect(0f, 0f, size.toFloat(), size.toFloat(), r, r, Path.Direction.CW) }
+        if (src is AdaptiveIconDrawable) {
+            // Calques 108 dp dont seuls les 72 dp centraux sont « sûrs » : on agrandit de 1/0,75 et on recadre.
+            c.clipPath(clip)
+            val pad = (size * 0.25f).toInt()
+            for (layer in listOf(src.background, src.foreground)) {
+                layer ?: continue
+                layer.setBounds(-pad, -pad, size + pad, size + pad)
+                layer.draw(c)
+            }
+        } else {
+            // Ancienne icône : posée telle quelle sur une tuile claire de même forme.
+            c.clipPath(clip)
+            c.drawColor(0xFFF4F2FA.toInt())
+            val inset = (size * 0.12f).toInt()
+            src.setBounds(inset, inset, size - inset, size - inset)
+            src.draw(c)
+        }
+        val d = BitmapDrawable(resources, bmp)
+        iconCache[key] = d
+        return d
+    }
+
     // MARK: Menu des apps
 
     private fun appMenu(): LinearLayout {
@@ -232,7 +282,8 @@ class DesktopActivity : Activity() {
             hint = "Rechercher une app"
             setHintTextColor(0x99DCE4FF.toInt())
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = textFont
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_GO
             showSoftInputOnFocus = false
@@ -313,7 +364,7 @@ class DesktopActivity : Activity() {
                 }
                 setOnClickListener { launch(info) }
             }
-            item.addView(ImageView(this).apply { setImageDrawable(info.getBadgedIcon(0)) },
+            item.addView(ImageView(this).apply { setImageDrawable(icon(info)) },
                 LinearLayout.LayoutParams(dp(44), dp(44)))
             item.addView(label(info.label.toString(), 11.5f).apply {
                 gravity = Gravity.CENTER
