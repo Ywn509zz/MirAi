@@ -73,6 +73,11 @@ static std::vector<std::string> Lines(const std::string& s) {
 // Téléphones en Wi‑Fi : ceux annoncés sur le réseau (mDNS), plus les adresses déjà vues
 // (connexion directe sortante : marche même si le pare-feu bloque la découverte).
 void Adb::discover() {
+    // Requêtes envoyées à tout le réseau : coûteuses en Wi‑Fi (surtout un partage de connexion).
+    // Une fois toutes les 30 s suffit ; la liste locale, elle, est relue à chaque fois.
+    static double last = -1e9;
+    if (Now() - last < 30) return;
+    last = Now();
     auto known = run({ "devices" });
     std::vector<std::string> addrs;
     for (auto& l : Lines(run({ "mdns", "services" }))) {
