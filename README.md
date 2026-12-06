@@ -3,7 +3,7 @@
 Projet perso : un Android repensé, inspiré d'iOS et de HyperOS, testé sur de vrais téléphones
 (Galaxy S7 sous LineageOS 21, Galaxy A52 sous UN1CA / One UI 8).
 
-- **[Site de présentation](https://ywn509zz.github.io/MirAi/)** — `site/`
+- **[Site de présentation](https://mirai-two-beta.vercel.app)** — `site/`
 - **Dynamic Dot + verre liquide** (module LSPosed) — [`MirAi-DynamicDot/`](MirAi-DynamicDot/README.md)
 - **Télécharger le module** — [dernière version](https://github.com/Ywn509zz/MirAi/releases/latest)
 

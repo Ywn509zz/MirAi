@@ -14,3 +14,4 @@ MirAi-DynamicDot/local.properties
 MirAi-DynamicDot/install/
 MirAi-DynamicDot/demo/
 .DS_Store
+site/.vercel/
