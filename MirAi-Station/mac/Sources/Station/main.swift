@@ -1,6 +1,6 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let home = HomeController()
     private var window: NSWindow?
     private var view: StationView?
@@ -8,6 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var fpsItems: [NSMenuItem] = []
     private var panelItem: NSMenuItem?
     private var statsItem: NSMenuItem?
+    private var scaleItems: [NSMenuItem] = []
+    private let deviceMenu = NSMenu(title: "Téléphone")
+    private var devicePopup: NSPopUpButton?
+    private var known: [Device] = []
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
@@ -36,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.delegate = self
         w.setFrameAutosaveName("StationWindow")
         if !w.setFrameUsingName("StationWindow") { w.center() }
+        w.addTitlebarAccessoryViewController(deviceSwitcher(current: d, adb: adb))
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(v)
         NSApp.activate(ignoringOtherApps: true)
@@ -56,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Fin de session : retour à l'accueil, avec la raison si ce n'est pas l'utilisateur.
-    private func close(reason: String?) {
+    private func close(reason: String?, showHome: Bool = true) {
         session?.stop()
         session = nil
         let w = window
@@ -65,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w?.delegate = nil
         w?.close()
         refreshMenu()
-        home.show(message: reason)
+        if showHome { home.show(message: reason) }
     }
 
     func windowWillClose(_ n: Notification) {
@@ -85,6 +90,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ n: Notification) { session?.stop() }
 
+    // MARK: Changer de téléphone
+
+    /// Sélecteur dans la barre de titre : passer d'un téléphone à l'autre sans revenir à l'accueil.
+    private func deviceSwitcher(current: Device, adb: Adb) -> NSTitlebarAccessoryViewController {
+        let pop = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 190, height: 24), pullsDown: false)
+        pop.bezelStyle = .recessed
+        pop.controlSize = .small
+        pop.font = .systemFont(ofSize: 12, weight: .medium)
+        pop.target = self
+        pop.action = #selector(switcherPicked(_:))
+        devicePopup = pop
+        fillSwitcher(current: current, devices: [current])
+        DispatchQueue.global(qos: .utility).async {
+            let list = adb.devices()
+            DispatchQueue.main.async { self.known = list; self.fillSwitcher(current: current, devices: list) }
+        }
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 206, height: 28))
+        pop.frame.origin = NSPoint(x: 0, y: 2)
+        holder.addSubview(pop)
+        let vc = NSTitlebarAccessoryViewController()
+        vc.view = holder
+        vc.layoutAttribute = .trailing
+        return vc
+    }
+
+    private func fillSwitcher(current: Device, devices: [Device]) {
+        guard let pop = devicePopup else { return }
+        pop.removeAllItems()
+        for d in devices {
+            pop.addItem(withTitle: d.name)
+            pop.lastItem?.representedObject = d.serial
+            pop.lastItem?.image = NSImage(systemSymbolName: d.wireless ? "wifi" : "cable.connector",
+                                          accessibilityDescription: nil)
+        }
+        pop.menu?.addItem(.separator())
+        pop.addItem(withTitle: "Accueil…")
+        pop.lastItem?.representedObject = "home"
+        pop.selectItem(withTitle: current.name)
+    }
+
+    @objc private func switcherPicked(_ pop: NSPopUpButton) {
+        guard let id = pop.selectedItem?.representedObject as? String else { return }
+        switchTo(id)
+    }
+
+    @objc private func deviceMenuPicked(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        switchTo(id)
+    }
+
+    private func switchTo(_ id: String) {
+        if id == "home" { close(reason: nil); return }
+        guard id != session?.device.serial, let adb = session?.adb ?? Adb(),
+              let d = (known.isEmpty ? adb.devices() : known).first(where: { $0.serial == id }) else { return }
+        Prefs.lastDevice = d.model
+        close(reason: nil, showHome: false)
+        // Laisser l'ancien téléphone rallumer son écran et fermer son bureau avant d'ouvrir le nouveau.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.open(adb, d) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === deviceMenu else { return }
+        menu.removeAllItems()
+        let adb = session?.adb ?? Adb()
+        known = adb?.devices() ?? []
+        for d in known {
+            let i = menu.addItem(withTitle: d.name, action: #selector(deviceMenuPicked(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = d.serial
+            i.state = d.serial == session?.device.serial ? .on : .off
+        }
+        if known.isEmpty { menu.addItem(withTitle: "Aucun téléphone", action: nil, keyEquivalent: "") }
+    }
+
     // MARK: Menus
 
     @objc private func changeDevice() { close(reason: nil) }
@@ -92,6 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func pickFps(_ item: NSMenuItem) {
         Prefs.fps = item.tag
         session?.setFps(item.tag)
+        refreshMenu()
+    }
+
+    @objc private func pickScale(_ item: NSMenuItem) {
+        Prefs.renderScale = CGFloat(item.tag) / 100
+        if let v = view { let t = v.wantedSize(); session?.resize(t.w, t.h, t.dpi) }
         refreshMenu()
     }
 
@@ -111,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fpsItems.forEach { $0.state = $0.tag == Prefs.fps ? .on : .off }
         panelItem?.state = Prefs.panelOff ? .on : .off
         statsItem?.state = Prefs.showStats ? .on : .off
+        scaleItems.forEach { $0.state = abs(CGFloat($0.tag) / 100 - Prefs.renderScale) < 0.01 ? .on : .off }
     }
 
     private func buildMenu() {
@@ -130,9 +216,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let stItem = NSMenuItem()
         main.addItem(stItem)
         let st = NSMenu(title: "Station")
-        let change = st.addItem(withTitle: "Changer de téléphone…", action: #selector(changeDevice), keyEquivalent: "n")
+        deviceMenu.delegate = self
+        let phone = st.addItem(withTitle: "Téléphone", action: nil, keyEquivalent: "")
+        phone.submenu = deviceMenu
+        let change = st.addItem(withTitle: "Retour à l'accueil", action: #selector(changeDevice), keyEquivalent: "n")
         change.target = self
         st.addItem(.separator())
+        let scaleMenu = NSMenu(title: "Rendu du téléphone")
+        for (t, pct) in [("Natif (100 %)", 100), ("Équilibré (75 %)", 75), ("Performance (60 %)", 60)] {
+            let i = scaleMenu.addItem(withTitle: t, action: #selector(pickScale(_:)), keyEquivalent: "")
+            i.tag = pct
+            i.target = self
+            scaleItems.append(i)
+        }
+        let scaleItem = st.addItem(withTitle: "Rendu du téléphone (super résolution)", action: nil, keyEquivalent: "")
+        scaleItem.submenu = scaleMenu
         let fpsMenu = NSMenu(title: "Fluidité")
         for f in [60, 90, 120, 144] {
             let i = fpsMenu.addItem(withTitle: "\(f) images par seconde", action: #selector(pickFps(_:)), keyEquivalent: "")

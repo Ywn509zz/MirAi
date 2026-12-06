@@ -22,6 +22,13 @@ enum Prefs {
         set { d.set(newValue, forKey: "panelOff") }
     }
 
+    /// Part des pixels calculés par le téléphone : 1 = natif, 0,75 = équilibré, 0,6 = performance.
+    /// Le Mac agrandit et affûte le reste (super résolution).
+    static var renderScale: CGFloat {
+        get { d.object(forKey: "renderScale") as? Double ?? 0.75 }
+        set { d.set(Double(newValue), forKey: "renderScale") }
+    }
+
     static var showStats: Bool {
         get { d.bool(forKey: "showStats") }
         set { d.set(newValue, forKey: "showStats") }

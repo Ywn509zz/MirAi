@@ -1,0 +1,322 @@
+import AppKit
+import CoreMedia
+import CoreVideo
+import OpenGL.GL3
+import QuartzCore
+import VideoToolbox
+
+/// « Super résolution » MirAi, calculée par le GPU du Mac.
+///
+/// Le téléphone peut rendre son bureau avec moins de pixels (moins de travail pour lui) ;
+/// le Mac décode la vidéo puis, sur sa carte graphique (OpenGL : ce Mac n'a pas Metal) :
+///  1. agrandit l'image à la taille de la fenêtre (filtre Catmull-Rom, 9 lectures) ;
+///  2. renforce les contours (RCAS, l'affûtage adaptatif d'AMD FidelityFX FSR 1)
+///     pour redonner du détail sans halos.
+private let debugOn = ProcessInfo.processInfo.environment["STATION_DEBUG"] != nil
+
+func dbg(_ s: String) {
+    if debugOn {
+        FileHandle.standardError.write(("[dbg] " + s + "\n").data(using: .utf8)!)
+    }
+}
+
+final class Upscaler: CAOpenGLLayer {
+    /// Affûtage en « stops » FSR : 0 = maximum, 2 = léger.
+    var sharpness: Float = 0.4
+
+    private var session: VTDecompressionSession?
+    private var format: CMVideoFormatDescription?
+    private let frameLock = NSLock()
+    private var pending: CVPixelBuffer?
+    private var drawScheduled = false
+
+    // Ressources OpenGL (créées dans le contexte de la couche)
+    private var ready = false
+    private var cache: CVOpenGLTextureCache?
+    private var vao: GLuint = 0
+    private var upProgram: GLuint = 0, sharpProgram: GLuint = 0
+    private var fbo: GLuint = 0, fboTex: GLuint = 0
+    private var fboSize = CGSize.zero
+    private var current: CVOpenGLTexture?
+    private var lastBuffer: CVPixelBuffer?
+
+    override init() {
+        super.init()
+        isAsynchronous = false
+        needsDisplayOnBoundsChange = true
+        backgroundColor = NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
+    }
+    override init(layer: Any) { super.init(layer: layer) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Décodage (VideoToolbox)
+
+    func decode(_ sample: CMSampleBuffer) {
+        guard let f = CMSampleBufferGetFormatDescription(sample) else { return }
+        if format == nil || !CMFormatDescriptionEqual(format!, otherFormatDescription: f) {
+            if let s = session { VTDecompressionSessionInvalidate(s) }
+            session = nil
+            format = f
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferOpenGLCompatibilityKey: true,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            var cb = VTDecompressionOutputCallbackRecord(
+                decompressionOutputCallback: { refcon, _, status, _, image, _, _ in
+                    if status != noErr { dbg("VT erreur \(status)") }
+                    guard status == noErr, let image, let refcon else { return }
+                    Unmanaged<Upscaler>.fromOpaque(refcon).takeUnretainedValue().present(image)
+                },
+                decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
+            VTDecompressionSessionCreate(allocator: nil, formatDescription: f, decoderSpecification: nil,
+                                         imageBufferAttributes: attrs as CFDictionary,
+                                         outputCallback: &cb, decompressionSessionOut: &session)
+        }
+        guard let session else { return }
+        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
+                                          flags: [._EnableAsynchronousDecompression], frameRefcon: nil,
+                                          infoFlagsOut: nil)
+    }
+
+    /// Nouvelle image décodée : on garde la plus récente et on demande un dessin (un seul en attente).
+    private func present(_ buffer: CVPixelBuffer) {
+        frameLock.lock()
+        pending = buffer
+        let schedule = !drawScheduled
+        drawScheduled = true
+        frameLock.unlock()
+        if schedule {
+            DispatchQueue.main.async { [weak self] in self?.setNeedsDisplay() }
+        }
+    }
+
+    func reset() {
+        frameLock.lock(); pending = nil; frameLock.unlock()
+        if let s = session { VTDecompressionSessionWaitForAsynchronousFrames(s) }
+    }
+
+    // MARK: Contexte OpenGL 3.2
+
+    override func copyCGLPixelFormat(forDisplayMask mask: UInt32) -> CGLPixelFormatObj {
+        let attrs: [CGLPixelFormatAttribute] = [
+            kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(UInt32(kCGLOGLPVersion_3_2_Core.rawValue)),
+            kCGLPFAAccelerated, kCGLPFADoubleBuffer,
+            kCGLPFADisplayMask, CGLPixelFormatAttribute(mask),
+            CGLPixelFormatAttribute(0),
+        ]
+        var pf: CGLPixelFormatObj?
+        var n: GLint = 0
+        CGLChoosePixelFormat(attrs, &pf, &n)
+        return pf!
+    }
+
+    override func canDraw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
+                          forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) -> Bool { true }
+
+    override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
+                       forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
+        CGLSetCurrentContext(ctx)
+        // La couche dessine dans son propre framebuffer (pas le 0) : on le garde pour l'étape finale.
+        var screen: GLint = 0
+        glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &screen)
+        if !ready { setup(ctx, pf) }
+
+        frameLock.lock()
+        let buffer = pending
+        pending = nil
+        drawScheduled = false
+        frameLock.unlock()
+        if let buffer { upload(buffer) }
+
+        let scale = contentsScale
+        let outW = GLsizei(bounds.width * scale), outH = GLsizei(bounds.height * scale)
+        glViewport(0, 0, outW, outH)
+        glClearColor(0.03, 0.02, 0.08, 1)
+        glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+
+        guard let tex = current, let src = lastBuffer else { super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts); return }
+        let inW = CGFloat(CVPixelBufferGetWidth(src)), inH = CGFloat(CVPixelBufferGetHeight(src))
+        // Garder les proportions : zone de la vidéo dans la couche
+        let k = min(CGFloat(outW) / inW, CGFloat(outH) / inH)
+        let w = (inW * k).rounded(), h = (inH * k).rounded()
+        let x = ((CGFloat(outW) - w) / 2).rounded(), y = ((CGFloat(outH) - h) / 2).rounded()
+
+        // 1. Agrandissement vers une texture de la taille finale
+        ensureFBO(Int(w), Int(h))
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glViewport(0, 0, GLsizei(w), GLsizei(h))
+        glUseProgram(upProgram)
+        glActiveTexture(GLenum(GL_TEXTURE0))
+        glBindTexture(CVOpenGLTextureGetTarget(tex), CVOpenGLTextureGetName(tex))
+        glUniform1i(glGetUniformLocation(upProgram, "src"), 0)
+        glUniform2f(glGetUniformLocation(upProgram, "inSize"), GLfloat(inW), GLfloat(inH))
+        glUniform2f(glGetUniformLocation(upProgram, "outSize"), GLfloat(w), GLfloat(h))
+        glBindVertexArray(vao)
+        glDrawArrays(GLenum(GL_TRIANGLES), 0, 3)
+
+        // 2. Affûtage RCAS vers l'écran
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(screen))
+        glViewport(GLint(x), GLint(y), GLsizei(w), GLsizei(h))
+        glUseProgram(sharpProgram)
+        glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), fboTex)
+        glUniform1i(glGetUniformLocation(sharpProgram, "src"), 0)
+        glUniform2f(glGetUniformLocation(sharpProgram, "origin"), GLfloat(x), GLfloat(y))
+        // Plus on agrandit, plus on affûte ; à 100 % (même taille), affûtage léger seulement.
+        let stops = k > 1.05 ? sharpness : max(sharpness, 1.6)
+        glUniform1f(glGetUniformLocation(sharpProgram, "con"), exp2f(-stops))
+        glDrawArrays(GLenum(GL_TRIANGLES), 0, 3)
+        glFlush()
+        let err = glGetError()
+        if err != GLenum(GL_NO_ERROR) { dbg("GL erreur \(err) cible=\(CVOpenGLTextureGetTarget(tex)) fbo=\(glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER)))") }
+    }
+
+    private func upload(_ buffer: CVPixelBuffer) {
+        guard let cache else { return }
+        var t: CVOpenGLTexture?
+        CVOpenGLTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, &t)
+        guard let t else { return }
+        let target = CVOpenGLTextureGetTarget(t)
+        glBindTexture(target, CVOpenGLTextureGetName(t))
+        glTexParameteri(target, GLenum(GL_TEXTURE_MIN_FILTER), GL_LINEAR)
+        glTexParameteri(target, GLenum(GL_TEXTURE_MAG_FILTER), GL_LINEAR)
+        glTexParameteri(target, GLenum(GL_TEXTURE_WRAP_S), GL_CLAMP_TO_EDGE)
+        glTexParameteri(target, GLenum(GL_TEXTURE_WRAP_T), GL_CLAMP_TO_EDGE)
+        current = t
+        lastBuffer = buffer
+        CVOpenGLTextureCacheFlush(cache, 0)
+    }
+
+    private func ensureFBO(_ w: Int, _ h: Int) {
+        if fboSize == CGSize(width: w, height: h) && fbo != 0 { return }
+        if fbo != 0 { glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &fboTex) }
+        glGenTextures(1, &fboTex)
+        glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), fboTex)
+        glTexImage2D(GLenum(GL_TEXTURE_RECTANGLE), 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0,
+                     GLenum(GL_BGRA), GLenum(GL_UNSIGNED_BYTE), nil)
+        glTexParameteri(GLenum(GL_TEXTURE_RECTANGLE), GLenum(GL_TEXTURE_MIN_FILTER), GL_NEAREST)
+        glTexParameteri(GLenum(GL_TEXTURE_RECTANGLE), GLenum(GL_TEXTURE_MAG_FILTER), GL_NEAREST)
+        glGenFramebuffers(1, &fbo)
+        var prev: GLint = 0
+        glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &prev)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0),
+                               GLenum(GL_TEXTURE_RECTANGLE), fboTex, 0)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(prev))
+        fboSize = CGSize(width: w, height: h)
+    }
+
+    // MARK: Shaders
+
+    private static let vertex = """
+    #version 150
+    out vec2 uv;
+    void main() {
+        // Triangle qui couvre tout l'écran ; uv de 0 à 1
+        vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+        uv = p;
+        gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    }
+    """
+
+    /// Agrandissement Catmull-Rom en 9 lectures bilinéaires (net, sans marches d'escalier).
+    private static let upscale = """
+    #version 150
+    uniform sampler2DRect src;
+    uniform vec2 inSize;
+    uniform vec2 outSize;
+    in vec2 uv;
+    out vec4 color;
+    void main() {
+        // La vidéo arrive à l'endroit ; OpenGL compte depuis le bas : on retourne en y.
+        vec2 pos = vec2(uv.x, 1.0 - uv.y) * inSize;
+        vec2 t1 = floor(pos - 0.5) + 0.5;
+        vec2 f = pos - t1;
+        vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+        vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+        vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+        vec2 w3 = f * f * (-0.5 + 0.5 * f);
+        vec2 w12 = w1 + w2;
+        vec2 t0 = t1 - 1.0;
+        vec2 t3 = t1 + 2.0;
+        vec2 t12 = t1 + w2 / w12;
+        vec4 c = vec4(0.0);
+        c += texture(src, vec2(t0.x,  t0.y))  * w0.x  * w0.y;
+        c += texture(src, vec2(t12.x, t0.y))  * w12.x * w0.y;
+        c += texture(src, vec2(t3.x,  t0.y))  * w3.x  * w0.y;
+        c += texture(src, vec2(t0.x,  t12.y)) * w0.x  * w12.y;
+        c += texture(src, vec2(t12.x, t12.y)) * w12.x * w12.y;
+        c += texture(src, vec2(t3.x,  t12.y)) * w3.x  * w12.y;
+        c += texture(src, vec2(t0.x,  t3.y))  * w0.x  * w3.y;
+        c += texture(src, vec2(t12.x, t3.y))  * w12.x * w3.y;
+        c += texture(src, vec2(t3.x,  t3.y))  * w3.x  * w3.y;
+        color = vec4(clamp(c.rgb, 0.0, 1.0), 1.0);
+    }
+    """
+
+    /// RCAS (FidelityFX FSR 1, AMD, licence MIT) : affûtage qui s'adapte au contraste local
+    /// pour ne jamais dépasser les valeurs voisines (pas de halo ni de bruit amplifié).
+    private static let sharpen = """
+    #version 150
+    uniform sampler2DRect src;
+    uniform vec2 origin;
+    uniform float con;
+    out vec4 color;
+    void main() {
+        ivec2 p = ivec2(gl_FragCoord.xy - origin);
+        vec3 b = texelFetch(src, p + ivec2(0, -1)).rgb;
+        vec3 d = texelFetch(src, p + ivec2(-1, 0)).rgb;
+        vec3 e = texelFetch(src, p).rgb;
+        vec3 f = texelFetch(src, p + ivec2(1, 0)).rgb;
+        vec3 h = texelFetch(src, p + ivec2(0, 1)).rgb;
+        vec3 mn4 = min(min(b, d), min(f, h));
+        vec3 mx4 = max(max(b, d), max(f, h));
+        vec3 hitMin = mn4 / (4.0 * mx4 + 1e-5);
+        vec3 hitMax = (1.0 - mx4) / (4.0 * mn4 - 4.0 - 1e-5);
+        vec3 lobeRGB = max(-hitMin, hitMax);
+        float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * con;
+        vec3 c = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
+        color = vec4(clamp(c, 0.0, 1.0), 1.0);
+    }
+    """
+
+    private func compile(_ vs: String, _ fs: String) -> GLuint {
+        func shader(_ type: Int32, _ src: String) -> GLuint {
+            let s = glCreateShader(GLenum(type))
+            src.withCString { p in
+                var ptr: UnsafePointer<GLchar>? = p
+                glShaderSource(s, 1, &ptr, nil)
+            }
+            glCompileShader(s)
+            var ok: GLint = 0
+            glGetShaderiv(s, GLenum(GL_COMPILE_STATUS), &ok)
+            if ok == 0 {
+                var log = [GLchar](repeating: 0, count: 2048)
+                glGetShaderInfoLog(s, 2048, nil, &log)
+                FileHandle.standardError.write("[station] shader : \(String(cString: log))\n".data(using: .utf8)!)
+            }
+            return s
+        }
+        let p = glCreateProgram()
+        glAttachShader(p, shader(GL_VERTEX_SHADER, vs))
+        glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs))
+        glBindFragDataLocation(p, 0, "color")
+        glLinkProgram(p)
+        var ok: GLint = 0
+        glGetProgramiv(p, GLenum(GL_LINK_STATUS), &ok)
+        if ok == 0 {
+            var log = [GLchar](repeating: 0, count: 2048)
+            glGetProgramInfoLog(p, 2048, nil, &log)
+            FileHandle.standardError.write("[station] programme : \(String(cString: log))\n".data(using: .utf8)!)
+        }
+        return p
+    }
+
+    private func setup(_ ctx: CGLContextObj, _ pf: CGLPixelFormatObj) {
+        CVOpenGLTextureCacheCreate(nil, nil, ctx, pf, nil, &cache)
+        glGenVertexArrays(1, &vao)
+        upProgram = compile(Upscaler.vertex, Upscaler.upscale)
+        sharpProgram = compile(Upscaler.vertex, Upscaler.sharpen)
+        ready = true
+    }
+}

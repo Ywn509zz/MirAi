@@ -97,9 +97,7 @@ final class Session {
                     self.videoSize = CGSize(width: w, height: h)
                 }
             case 1:
-                if decoder.config(body) {
-                    DispatchQueue.main.async { self.view.display.flush() }
-                }
+                _ = decoder.config(body)
             case 4:
                 let info = String(decoding: body, as: UTF8.self)
                 let pairs = Dictionary(info.split(separator: ";").compactMap { p -> (String, String)? in
@@ -120,9 +118,8 @@ final class Session {
             default:
                 guard let sample = decoder.sample(body) else { continue }
                 let n = size
+                view.display.decode(sample)
                 DispatchQueue.main.async {
-                    if self.view.display.status == .failed { self.view.display.flush() }
-                    self.view.display.enqueue(sample)
                     self.frames += 1
                     self.bytes += n
                     if first {

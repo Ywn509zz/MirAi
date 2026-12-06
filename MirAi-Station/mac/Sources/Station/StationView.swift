@@ -4,7 +4,8 @@ import AVFoundation
 /// La fenêtre du bureau : affiche la vidéo et renvoie souris et clavier au téléphone.
 final class StationView: NSView {
     weak var session: Session?
-    let display = AVSampleBufferDisplayLayer()
+    /// Décodage + super résolution sur le GPU du Mac.
+    let display = Upscaler()
     private let status = NSTextField(labelWithString: "")
     private let stats = NSTextField(labelWithString: "")
     private var resizeWork: DispatchWorkItem?
@@ -14,7 +15,6 @@ final class StationView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
-        display.videoGravity = .resizeAspect
         display.frame = bounds
         layer?.addSublayer(display)
 
@@ -68,13 +68,19 @@ final class StationView: NSView {
 
     /// Taille en pixels à demander au téléphone, et sa densité.
     /// 1 point Mac ≈ 1 dp Android ; plafonné à 1920 px de large pour l'encodeur.
+    /// Taille rendue par le téléphone : celle de la fenêtre × « Rendu » (le Mac agrandit le reste).
     func wantedSize() -> (w: Int, h: Int, dpi: Int) {
-        let scale = window?.backingScaleFactor ?? 2
-        var w = bounds.width * scale, h = bounds.height * scale
+        let scale = window?.backingScaleFactor ?? 1
+        var w = bounds.width * scale * Prefs.renderScale, h = bounds.height * scale * Prefs.renderScale
         let cap = Prefs.maxWidth
         if w > cap { h = h * cap / w; w = cap }
         let dpi = Int((160 * w / bounds.width).rounded())
         return (Int(w), Int(h), dpi)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        display.contentsScale = window?.backingScaleFactor ?? 1
     }
 
     override func setFrameSize(_ newSize: NSSize) {

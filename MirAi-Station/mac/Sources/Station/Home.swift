@@ -121,6 +121,8 @@ final class HomeController: NSObject {
     private let fpsNote = label("", 12, .regular, Palette.muted)
     private let quality = NSSegmentedControl(labels: ["Économie", "Net"], trackingMode: .selectOne,
                                              target: nil, action: nil)
+    private let render = NSSegmentedControl(labels: ["Natif", "Équilibré", "Performance"], trackingMode: .selectOne,
+                                            target: nil, action: nil)
     private let panel = NSSwitch()
     private let connect = NSButton(title: "Se connecter", target: nil, action: nil)
     private let message = label("", 12, .medium, Palette.lilac)
@@ -132,7 +134,7 @@ final class HomeController: NSObject {
 
     override init() {
         adb = Adb()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 660),
                           styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -176,6 +178,8 @@ final class HomeController: NSObject {
         fps.selectedSegment = [60, 90, 120, 144].firstIndex(of: Prefs.fps) ?? 0
         quality.target = self; quality.action = #selector(qualityChanged)
         quality.selectedSegment = Prefs.quality
+        render.target = self; render.action = #selector(renderChanged)
+        render.selectedSegment = Prefs.renderScale > 0.9 ? 0 : Prefs.renderScale > 0.7 ? 1 : 2
         panel.state = Prefs.panelOff ? .on : .off
         panel.target = self; panel.action = #selector(panelChanged)
 
@@ -183,6 +187,9 @@ final class HomeController: NSObject {
             [label("Fluidité", 13, .medium, Palette.text), fps],
             [NSGridCell.emptyContentView, fpsNote],
             [label("Netteté", 13, .medium, Palette.text), quality],
+            [label("Rendu du téléphone", 13, .medium, Palette.text), render],
+            [NSGridCell.emptyContentView, label("Le téléphone calcule moins de pixels, le Mac agrandit et affûte l'image.",
+                                                12, .regular, Palette.muted)],
             [label("Écran du téléphone éteint", 13, .medium, Palette.text), panel],
             [NSGridCell.emptyContentView, label("Économise la batterie. Le téléphone reste verrouillé.",
                                                 12, .regular, Palette.muted)],
@@ -192,6 +199,7 @@ final class HomeController: NSObject {
         settings.column(at: 0).xPlacement = .leading
         settings.row(at: 1).topPadding = -4
         settings.row(at: 4).topPadding = -4
+        settings.row(at: 6).topPadding = -4
 
         connect.bezelStyle = .rounded
         connect.controlSize = .large
@@ -296,6 +304,7 @@ final class HomeController: NSObject {
 
     @objc private func fpsChanged() { Prefs.fps = [60, 90, 120, 144][fps.selectedSegment]; updateFpsNote() }
     @objc private func qualityChanged() { Prefs.quality = quality.selectedSegment }
+    @objc private func renderChanged() { Prefs.renderScale = [1, 0.75, 0.6][render.selectedSegment] }
     @objc private func panelChanged() { Prefs.panelOff = panel.state == .on }
 
     @objc private func connectPressed() {

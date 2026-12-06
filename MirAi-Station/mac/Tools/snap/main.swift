@@ -112,6 +112,18 @@ while let line = readLine() {
         mouse(1, n[0], n[1], 0)
         lock.lock(); let f = frames; lock.unlock()
         print(String(format: "images/s : %.1f", Double(f) / Date().timeIntervalSince(t0)))
+    case "fpsscroll": // fpsscroll x y secondes : fait défiler et compte les images reçues
+        lock.lock(); frames = 0; lock.unlock()
+        let t0 = Date()
+        var dir: Float = -1, i = 0
+        while Date().timeIntervalSince(t0) < Double(n[2]) {
+            var m = Msg(2); m.i32(n[0]); m.i32(n[1]); m.f32(0); m.f32(dir * 0.6); send(m)
+            i += 1
+            if i % 60 == 0 { dir = -dir }
+            usleep(12_000)
+        }
+        lock.lock(); let f = frames; lock.unlock()
+        print(String(format: "images/s : %.1f", Double(f) / Date().timeIntervalSince(t0)))
     case "clip":
         var m = Msg(6); m.bytes(Data(line.dropFirst(5).utf8)); send(m)
     case "panel":
