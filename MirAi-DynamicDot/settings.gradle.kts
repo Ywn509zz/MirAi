@@ -12,3 +12,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "MirAiDynamicDot"
 include(":app")
+include(":soma")

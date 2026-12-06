@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icône Sōma : orbe pastel -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="oval"><gradient android:type="sweep"
+        android:startColor="#FFD8A8" android:centerColor="#F4A6DE" android:endColor="#A7D4FF" /></shape></item>
+    <item android:left="14dp" android:top="14dp" android:right="14dp" android:bottom="14dp">
+        <shape android:shape="oval"><solid android:color="#FFFFFFFF" /></shape></item>
+</layer-list>
