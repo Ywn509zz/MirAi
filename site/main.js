@@ -101,7 +101,7 @@ const answers = [
   [["noyau", "kernel"], "MirAi utilise un noyau Linux amélioré pour chaque appareil. Il est réglé pour répartir au mieux le travail entre le processeur et la carte graphique de votre téléphone."],
   [["omoi"], "Omoi est le moteur qui me permet de comprendre le contexte : l'app ouverte, l'heure, ce que vous faites."],
   [["dot", "dynamic", "point"], "Le Dynamic Dot est le point en haut de l'écran. Il s'étire pour la musique, les appels ou un minuteur. Il existe déjà en prototype Android, sans root."],
-  [["sortie", "quand", "date", "telecharger", "installer", "dispo"], "Pas encore de date. Le Dynamic Dot est testable aujourd'hui, le reste arrive par étapes. Les annonces passent par le Discord."],
+  [["sortie", "quand", "date", "telecharger", "installer", "dispo"], "Pas encore de date. Le Dynamic Dot tourne déjà sur de vrais téléphones, le reste arrive par étapes. Les annonces passent par le Discord."],
   [["qui es", "toi", "soma"], "Je suis Sōma, l'assistant intégré à MirAi. Je fonctionne sur l'appareil, sans connexion."],
   [["mirai", "c'est quoi", "quoi"], "MirAi est un système Android repensé : animations liquides, Dynamic Dot, une IA locale et le mode Station."],
   [["bonjour", "salut", "hello", "coucou"], "Bonjour. Que voulez-vous savoir sur MirAi ?"],
