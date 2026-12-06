@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
         w.title = "MirAi Station · \(d.name)"
+        w.isReleasedWhenClosed = false   // sinon AppKit la libère une 2e fois à la fermeture (plantage)
         w.appearance = NSAppearance(named: .darkAqua)
         w.contentView = v
         w.contentMinSize = NSSize(width: 720, height: 450)

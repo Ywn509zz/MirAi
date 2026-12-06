@@ -69,8 +69,33 @@ final class Upscaler: CAOpenGLLayer {
     private var lastPts = -1.0
     private var link: CVDisplayLink?
 
+    private let sessionLock = NSLock()
+    private var stopped = false
+
+    /// Fin de session : le décodeur est arrêté et vidé avant que le moteur disparaisse,
+    /// pour qu'aucune image ne soit livrée à un objet détruit.
+    func shutdown() {
+        if let link { CVDisplayLinkStop(link) }
+        sessionLock.lock()
+        stopped = true
+        if let s = session {
+            VTDecompressionSessionWaitForAsynchronousFrames(s)
+            VTDecompressionSessionInvalidate(s)
+        }
+        session = nil
+        sessionLock.unlock()
+        frameLock.lock(); queue.removeAll(); pending = nil; frameLock.unlock()
+    }
+
+    deinit {
+        if let link { CVDisplayLinkStop(link) }
+        if let s = session { VTDecompressionSessionInvalidate(s) }
+    }
+
     /// Image reçue du téléphone (pts en µs, horloge de l'encodeur).
     func decode(_ sample: CMSampleBuffer, pts: Int64) {
+        sessionLock.lock(); defer { sessionLock.unlock() }
+        guard !stopped else { return }
         let ptsSec = Double(pts) / 1e6
         let arrival = CACurrentMediaTime()
         frameLock.lock()
@@ -106,7 +131,6 @@ final class Upscaler: CAOpenGLLayer {
         link = l
     }
 
-    deinit { if let link { CVDisplayLinkStop(link) } }
 
     /// À chaque rafraîchissement de l'écran du Mac : l'image dont l'heure est venue.
     private func tick() {

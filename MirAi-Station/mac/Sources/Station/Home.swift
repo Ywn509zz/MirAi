@@ -140,6 +140,7 @@ final class HomeController: NSObject {
                           backing: .buffered, defer: false)
         super.init()
         window.title = "MirAi Station"
+        window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.appearance = NSAppearance(named: .darkAqua)

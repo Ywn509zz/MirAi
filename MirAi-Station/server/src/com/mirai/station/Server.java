@@ -52,6 +52,8 @@ public final class Server {
     private boolean panelOff;
     private boolean boost = true;
     private int tcpPort;
+    private int macHz;
+    private final Refresh refresh = new Refresh();
     private String token = "";
     private Perf perf;
     private float panelHz = 60;
@@ -70,6 +72,7 @@ public final class Server {
                 case "panel": s.panelOff = v.equals("off"); break;
                 case "perf": s.boost = !v.equals("off"); break;
                 case "tcp": s.tcpPort = Integer.parseInt(v); break;
+                case "hz": s.macHz = Integer.parseInt(v); break;
                 case "token": s.token = v; break;
                 default: break;
             }
@@ -93,6 +96,8 @@ public final class Server {
         if (main != null) {
             for (Display.Mode m : main.getSupportedModes()) panelHz = Math.max(panelHz, m.getRefreshRate());
         }
+        Refresh.recover();
+        refresh.apply(panelHz, macHz);
         display = createDisplay(dm);
         int displayId = display.getDisplay().getDisplayId();
         log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi, " + fps + " i/s demandées");
@@ -125,6 +130,7 @@ public final class Server {
             running = false;
             if (panelOff) Panel.set(true);
             if (perf != null) perf.restore();
+            refresh.restore();
             if (windows != null) windows.publish("");
             display.release();
             video.close();

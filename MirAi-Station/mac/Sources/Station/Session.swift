@@ -43,7 +43,10 @@ final class Session {
         guard let jar = Bundle.main.url(forResource: "mirai-station", withExtension: "jar") else {
             onEnd?("Serveur Station introuvable dans l'app."); return
         }
-        let base = ["w=\(size.w)", "h=\(size.h)", "dpi=\(size.dpi)", "fps=\(Prefs.fps)",
+        // Fréquence de l'écran du Mac : inutile d'envoyer plus, et le téléphone s'y cale.
+        let macHz = Session.macRefresh(view.window?.screen)
+        let fps = min(Prefs.fps, macHz)
+        let base = ["w=\(size.w)", "h=\(size.h)", "dpi=\(size.dpi)", "fps=\(fps)", "hz=\(macHz)",
                     "panel=\(Prefs.panelOff ? "off" : "on")", "perf=\(Prefs.boost ? "on" : "off")"]
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             // En Wi‑Fi : liaison directe (le téléphone écoute sur le réseau local, protégé par
@@ -69,6 +72,21 @@ final class Session {
     }
 
     private let directPort = 27184
+
+    /// Fréquence à laquelle le Mac affiche vraiment sur l'écran de la fenêtre.
+    /// (Un écran annoncé à 144 Hz peut n'être alimenté qu'à 60 Hz : on lit l'horloge d'affichage.)
+    static func macRefresh(_ screen: NSScreen? = nil) -> Int {
+        let s = screen ?? NSScreen.main
+        let id = (s?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            ?? CGMainDisplayID()
+        var link: CVDisplayLink?
+        CVDisplayLinkCreateWithCGDisplay(id, &link)
+        if let link {
+            let p = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link)
+            if p.timeValue > 0 { return Int((Double(p.timeScale) / Double(p.timeValue)).rounded()) }
+        }
+        return 60
+    }
 
     private func run(_ links: (Socket, Socket)) {
         video = links.0
@@ -253,6 +271,7 @@ final class Session {
         // téléphone et ferme le bureau proprement. Le nettoyage forcé ne vient qu'après.
         video?.shutdown()
         control?.shutdown()
+        view.display.shutdown()
         let serial = device.serial
         let adb = self.adb
         let server = self.server
