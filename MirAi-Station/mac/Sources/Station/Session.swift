@@ -19,6 +19,7 @@ final class Session {
 
     // Statistiques (lues sur le fil principal)
     private var frames = 0, bytes = 0
+    private let statLock = NSLock()
     private var statsTimer: Timer?
     /// Fréquence que le téléphone tient vraiment (encodeur et écran).
     private(set) var maxFps = 60
@@ -126,10 +127,12 @@ final class Session {
     private func startStats() {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.onStats?(self.frames, Double(self.bytes) * 8 / 1e6)
-            dbg(String(format: "reçues %d/s, tampon %.0f ms", self.frames, self.view.display.bufferDelay * 1000))
-            self.frames = 0
-            self.bytes = 0
+            self.statLock.lock()
+            let f = self.frames, b = self.bytes
+            self.frames = 0; self.bytes = 0
+            self.statLock.unlock()
+            self.onStats?(f, Double(b) * 8 / 1e6)
+            dbg(String(format: "reçues %d/s, tampon %.0f ms", f, self.view.display.bufferDelay * 1000))
         }
     }
 
@@ -168,11 +171,11 @@ final class Session {
                 guard let sample = decoder.sample(body) else { continue }
                 let n = size
                 view.display.decode(sample, pts: head.be(1, Int64.self))
-                DispatchQueue.main.async {
-                    self.frames += 1
-                    self.bytes += n
-                    if first {
-                        first = false
+                // Compteurs sans passer par le fil principal (il doit rester libre pour l'affichage).
+                statLock.lock(); frames += 1; bytes += n; statLock.unlock()
+                if first {
+                    first = false
+                    DispatchQueue.main.async {
                         self.view.setStatus(nil)
                         self.onReady?()
                         self.autoScrollIfAsked()
@@ -195,7 +198,7 @@ final class Session {
             self.mouse(2, x, y, 0); self.mouse(0, x, y, 1); self.mouse(1, x, y, 0)
             Thread.sleep(forTimeInterval: 2.5)
             var dir: Float = -1
-            for i in 0..<2000 where !self.closed {
+            for i in 0..<100_000 where !self.closed {
                 self.scroll(w / 2, h / 2, 0, dir * 0.6)
                 if i % 60 == 59 { dir = -dir }
                 usleep(12_000)

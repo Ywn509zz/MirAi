@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         w.makeFirstResponder(v)
         NSApp.activate(ignoringOtherApps: true)
         window = w
+        if Prefs.fullscreen { DispatchQueue.main.async { w.toggleFullScreen(nil) } }
         view = v
         v.setStatus("Connexion à \(d.name)…")
         v.showStats(Prefs.showStats)
@@ -75,6 +76,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowWillClose(_ n: Notification) {
         if (n.object as? NSWindow) === window { close(reason: nil) }
+    }
+
+    func windowDidEnterFullScreen(_ n: Notification) {
+        if (n.object as? NSWindow) === window { Prefs.fullscreen = true }
+    }
+
+    func windowDidExitFullScreen(_ n: Notification) {
+        if (n.object as? NSWindow) === window, session != nil { Prefs.fullscreen = false }
     }
 
     func windowDidBecomeKey(_ n: Notification) {

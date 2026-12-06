@@ -41,6 +41,7 @@ final class Upscaler: CAOpenGLLayer {
     private var lastBuffer: CVPixelBuffer?
     // Mesures (STATION_DEBUG)
     private var nDecoded = 0, nDrawn = 0, drawTime = 0.0, statT = CFAbsoluteTimeGetCurrent()
+    private var drawStamps: [Double] = []
 
     override init() {
         super.init()
@@ -85,7 +86,7 @@ final class Upscaler: CAOpenGLLayer {
         // Retard visé : 90e centile des à-coups récents.
         let jitter = offsets.map { $0 - minOffset }.sorted()
         let p90 = jitter[min(jitter.count - 1, Int(Double(jitter.count) * 0.9))]
-        let target = min(0.08, max(0.015, p90 + 0.004))
+        let target = min(0.08, max(0.025, p90 + 0.006))
         delay += (target - delay) * (target > delay ? 0.3 : 0.02)   // monte vite, redescend doucement
         frameLock.unlock()
         startLinkIfNeeded()
@@ -209,12 +210,20 @@ final class Upscaler: CAOpenGLLayer {
     override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
                        forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
         let t0 = CFAbsoluteTimeGetCurrent()
+        var newFrame = false
         defer {
             nDrawn += 1
             drawTime += CFAbsoluteTimeGetCurrent() - t0
-            if debugOn && t0 - statT >= 1 {
-                dbg(String(format: "décodées %d, dessinées %d, dessin moy %.1f ms", nDecoded, nDrawn, drawTime / Double(max(1, nDrawn)) * 1000))
-                nDecoded = 0; nDrawn = 0; drawTime = 0; statT = t0
+            if debugOn && newFrame { drawStamps.append(t0) }
+            if debugOn && t0 - statT >= 2 {
+                var iv: [Double] = []
+                for k in 1..<max(1, drawStamps.count) { iv.append((drawStamps[k] - drawStamps[k - 1]) * 1000) }
+                let sorted = iv.sorted()
+                let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+                dbg(String(format: "affichées %d en 2 s, intervalle p95 %.1f ms, >25 ms : %d, >40 ms : %d, dessin %.1f ms",
+                           drawStamps.count, p95, iv.filter { $0 > 25 }.count, iv.filter { $0 > 40 }.count,
+                           drawTime / Double(max(1, nDrawn)) * 1000))
+                nDecoded = 0; nDrawn = 0; drawTime = 0; statT = t0; drawStamps.removeAll()
             }
         }
         CGLSetCurrentContext(ctx)
@@ -227,6 +236,7 @@ final class Upscaler: CAOpenGLLayer {
         let buffer = pending
         pending = nil
         frameLock.unlock()
+        newFrame = buffer != nil
         if let buffer { upload(buffer) }
 
         let scale = contentsScale

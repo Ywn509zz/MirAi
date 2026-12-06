@@ -35,6 +35,12 @@ enum Prefs {
         set { d.set(newValue, forKey: "boost") }
     }
 
+    /// Session en plein écran (bien plus léger pour macOS sur ce Mac). Mémorisé.
+    static var fullscreen: Bool {
+        get { d.object(forKey: "fullscreen") as? Bool ?? true }
+        set { d.set(newValue, forKey: "fullscreen") }
+    }
+
     static var showStats: Bool {
         get { d.bool(forKey: "showStats") }
         set { d.set(newValue, forKey: "showStats") }
