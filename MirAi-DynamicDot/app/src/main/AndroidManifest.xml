@@ -14,6 +14,14 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Menu d'apps du bureau Station : lister les apps lançables -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:label="MirAi Dynamic Dot"
         android:icon="@drawable/ic_launcher"
@@ -36,6 +44,19 @@
             android:exported="false"
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
+
+        <!-- Bureau du Mode Station, lancé par le serveur Station sur l'écran virtuel -->
+        <activity
+            android:name=".station.DesktopActivity"
+            android:exported="true"
+            android:label="MirAi Station"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.mirai.station.desktop"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="stateAlwaysHidden"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|keyboard|keyboardHidden|navigation|uiMode" />
 
         <receiver android:name=".app.TestActionReceiver" android:exported="false" />
         <!-- Seul SystemUI est accepté (vérifié à chaque message) -->

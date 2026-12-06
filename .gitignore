@@ -4,6 +4,7 @@
 !/README.md
 !/site/
 !/MirAi-DynamicDot/
+!/MirAi-Station/
 !/.github/
 
 MirAi-DynamicDot/.gradle/
@@ -13,5 +14,7 @@ MirAi-DynamicDot/app/build/
 MirAi-DynamicDot/local.properties
 MirAi-DynamicDot/install/
 MirAi-DynamicDot/demo/
+MirAi-Station/server/build/
+MirAi-Station/mac/build/
 .DS_Store
 site/.vercel/

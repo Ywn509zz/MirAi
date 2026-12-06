@@ -1,0 +1,98 @@
+// Outil de test : se connecte au serveur Station, rejoue un script de commandes
+// (lu sur stdin) et enregistre des captures PNG de l'écran virtuel.
+//   click x y | rclick x y | move x y | drag x1 y1 x2 y2 | text "…" | key code [meta]
+//   scroll x y v | wait s | snap fichier.png | resize w h dpi
+import Foundation
+import VideoToolbox
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+
+let port = Int(ProcessInfo.processInfo.environment["PORT"] ?? "27183")!
+guard let v = Socket(port: port) else { fatalError("pas de vidéo") }
+Thread.sleep(forTimeInterval: 0.15)
+guard let c = Socket(port: port) else { fatalError("pas de commandes") }
+
+let lock = NSLock()
+var last: CVImageBuffer?
+var session: VTDecompressionSession?
+let video = Video()
+
+func makeSession(_ f: CMVideoFormatDescription) {
+    var cb = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: { _, _, status, _, img, _, _ in
+        if status == noErr, let img { lock.lock(); last = img; lock.unlock() }
+        else { FileHandle.standardError.write("décodage \(status)\n".data(using: .utf8)!) }
+    }, decompressionOutputRefCon: nil)
+    let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
+    let r = VTDecompressionSessionCreate(allocator: nil, formatDescription: f, decoderSpecification: nil,
+                                 imageBufferAttributes: attrs, outputCallback: &cb, decompressionSessionOut: &session)
+    if r != noErr { FileHandle.standardError.write("session \(r)\n".data(using: .utf8)!) }
+}
+
+Thread.detachNewThread {
+    while let head = v.read(13) {
+        let size = Int(head.be(9, UInt32.self))
+        guard let body = v.read(size) else { break }
+        if head[0] == 1 {
+            if video.config(body), let f = video.format { makeSession(f) }
+        } else if head[0] != 3, let s = video.sample(body), let session {
+            let st = VTDecompressionSessionDecodeFrame(session, sampleBuffer: s, flags: [], frameRefcon: nil, infoFlagsOut: nil)
+            if st != noErr { FileHandle.standardError.write("decode \(st)\n".data(using: .utf8)!) }
+        }
+    }
+    FileHandle.standardError.write("vidéo fermée\n".data(using: .utf8)!)
+    exit(0)
+}
+
+func send(_ m: Msg) { c.write(m.data) }
+func mouse(_ a: UInt8, _ x: Int32, _ y: Int32, _ b: Int32) {
+    var m = Msg(1); m.u8(a); m.i32(x); m.i32(y); m.i32(b); send(m)
+}
+
+func snap(_ path: String) {
+    lock.lock(); let img = last; lock.unlock()
+    guard let img else { print("pas d'image"); return }
+    let ci = CIImage(cvImageBuffer: img)
+    let ctx = CIContext()
+    guard let cg = ctx.createCGImage(ci, from: ci.extent),
+          let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL,
+                                                    UTType.png.identifier as CFString, 1, nil) else { return }
+    CGImageDestinationAddImage(dst, cg, nil)
+    CGImageDestinationFinalize(dst)
+    print("capture", path)
+}
+
+Thread.sleep(forTimeInterval: 1.0)
+while let line = readLine() {
+    let p = line.split(separator: " ").map(String.init)
+    guard let cmd = p.first else { continue }
+    let n = p.dropFirst().compactMap { Int32($0) }
+    switch cmd {
+    case "click", "rclick":
+        let b: Int32 = cmd == "click" ? 1 : 2
+        mouse(2, n[0], n[1], 0); usleep(40_000)
+        mouse(0, n[0], n[1], b); usleep(80_000)
+        mouse(1, n[0], n[1], 0)
+    case "move": mouse(2, n[0], n[1], 0)
+    case "drag":
+        mouse(0, n[0], n[1], 1)
+        for i in 1...12 {
+            let t = Float(i) / 12
+            mouse(2, n[0] + Int32(Float(n[2] - n[0]) * t), n[1] + Int32(Float(n[3] - n[1]) * t), 1)
+            usleep(25_000)
+        }
+        mouse(1, n[2], n[3], 0)
+    case "text":
+        var m = Msg(4); m.bytes(Data(line.dropFirst(5).utf8)); send(m)
+    case "key":
+        var d = Msg(3); d.u8(0); d.i32(n[0]); d.i32(n.count > 1 ? n[1] : 0); send(d)
+        var u = Msg(3); u.u8(1); u.i32(n[0]); u.i32(n.count > 1 ? n[1] : 0); send(u)
+    case "scroll":
+        var m = Msg(2); m.i32(n[0]); m.i32(n[1]); m.f32(0); m.f32(Float(n[2])); send(m)
+    case "resize":
+        var m = Msg(5); m.i32(n[0]); m.i32(n[1]); m.i32(n[2]); send(m)
+    case "wait": Thread.sleep(forTimeInterval: Double(p[1]) ?? 1)
+    case "snap": Thread.sleep(forTimeInterval: 0.3); snap(p[1])
+    default: print("?", line)
+    }
+}

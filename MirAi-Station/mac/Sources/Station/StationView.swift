@@ -1,0 +1,200 @@
+import AppKit
+import AVFoundation
+
+/// La fenêtre du bureau : affiche la vidéo et renvoie souris et clavier au téléphone.
+final class StationView: NSView {
+    weak var session: Session?
+    let display = AVSampleBufferDisplayLayer()
+    private let status = NSTextField(labelWithString: "")
+    private var resizeWork: DispatchWorkItem?
+    private var buttons: Int32 = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
+        display.videoGravity = .resizeAspect
+        display.frame = bounds
+        layer?.addSublayer(display)
+
+        status.font = .systemFont(ofSize: 15, weight: .medium)
+        status.textColor = NSColor(white: 1, alpha: 0.75)
+        status.alignment = .center
+        status.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(status)
+        NSLayoutConstraint.activate([
+            status.centerXAnchor.constraint(equalTo: centerXAnchor),
+            status.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var isFlipped: Bool { true }
+
+    func setStatus(_ s: String?) {
+        status.stringValue = s ?? ""
+        status.isHidden = s == nil
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        display.frame = bounds
+        CATransaction.commit()
+    }
+
+    // MARK: Taille
+
+    /// Taille en pixels à demander au téléphone, et sa densité.
+    /// 1 point Mac ≈ 1 dp Android ; plafonné à 1920 px de large pour l'encodeur.
+    func wantedSize() -> (w: Int, h: Int, dpi: Int) {
+        let scale = window?.backingScaleFactor ?? 2
+        var w = bounds.width * scale, h = bounds.height * scale
+        let cap: CGFloat = 1920
+        if w > cap { h = h * cap / w; w = cap }
+        let dpi = Int((160 * w / bounds.width).rounded())
+        return (Int(w), Int(h), dpi)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        resizeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let s = self.session else { return }
+            let t = self.wantedSize()
+            s.resize(t.w, t.h, t.dpi)
+        }
+        resizeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    // MARK: Souris
+
+    /// Point de la vue → pixel de l'écran du téléphone (la vidéo est centrée, proportions gardées).
+    private func devicePoint(_ e: NSEvent) -> (Int32, Int32)? {
+        guard let s = session, s.videoSize.width > 0 else { return nil }
+        let p = convert(e.locationInWindow, from: nil)
+        let vw = s.videoSize.width, vh = s.videoSize.height
+        let k = min(bounds.width / vw, bounds.height / vh)
+        let ox = (bounds.width - vw * k) / 2, oy = (bounds.height - vh * k) / 2
+        let x = ((p.x - ox) / k).clamped(0, vw - 1)
+        let y = ((p.y - oy) / k).clamped(0, vh - 1)
+        return (Int32(x), Int32(y))
+    }
+
+    private func button(_ e: NSEvent) -> Int32 {
+        switch e.type {
+        case .rightMouseDown, .rightMouseUp: return 2           // BUTTON_SECONDARY
+        case .otherMouseDown, .otherMouseUp: return 4           // BUTTON_TERTIARY
+        default: return e.modifierFlags.contains(.control) ? 2 : 1
+        }
+    }
+
+    private func press(_ e: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let (x, y) = devicePoint(e) else { return }
+        buttons |= button(e)
+        session?.mouse(0, x, y, buttons)
+    }
+
+    private func release(_ e: NSEvent) {
+        guard let (x, y) = devicePoint(e) else { return }
+        buttons &= ~button(e)
+        if e.type == .leftMouseUp { buttons &= ~3 }
+        session?.mouse(1, x, y, buttons)
+    }
+
+    private func move(_ e: NSEvent) {
+        guard let (x, y) = devicePoint(e) else { return }
+        session?.mouse(2, x, y, buttons)
+    }
+
+    override func mouseDown(with e: NSEvent) { press(e) }
+    override func rightMouseDown(with e: NSEvent) { press(e) }
+    override func otherMouseDown(with e: NSEvent) { press(e) }
+    override func mouseUp(with e: NSEvent) { release(e) }
+    override func rightMouseUp(with e: NSEvent) { release(e) }
+    override func otherMouseUp(with e: NSEvent) { release(e) }
+    override func mouseDragged(with e: NSEvent) { move(e) }
+    override func rightMouseDragged(with e: NSEvent) { move(e) }
+    override func otherMouseDragged(with e: NSEvent) { move(e) }
+    override func mouseMoved(with e: NSEvent) { move(e) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard let (x, y) = devicePoint(e) else { return }
+        // Trackpad : deltas fins en points ; molette : crans.
+        let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 / 24 : 1
+        let h = Float(-e.scrollingDeltaX * k), v = Float(e.scrollingDeltaY * k)
+        if h == 0 && v == 0 { return }
+        session?.scroll(x, y, h, v)
+    }
+
+    // MARK: Clavier
+
+    /// Touches spéciales Mac (keyCode) → KeyEvent Android.
+    private static let special: [UInt16: Int32] = [
+        36: 66, 76: 66,          // Entrée
+        51: 67, 117: 112,        // Effacer, Suppr
+        48: 61,                  // Tab
+        53: 4,                   // Échap → Retour
+        123: 21, 124: 22, 125: 20, 126: 19,  // flèches
+        115: 122, 119: 123, 116: 92, 121: 93, // Début, Fin, Page ↑, Page ↓
+    ]
+
+    private func meta(_ f: NSEvent.ModifierFlags) -> Int32 {
+        var m: Int32 = 0
+        if f.contains(.shift) { m |= 0x41 }                       // SHIFT_ON | SHIFT_LEFT_ON
+        if f.contains(.option) { m |= 0x12 }                      // ALT_ON | ALT_LEFT_ON
+        if f.contains(.command) || f.contains(.control) { m |= 0x3000 } // CTRL_ON | CTRL_LEFT_ON
+        return m
+    }
+
+    override func keyDown(with e: NSEvent) { key(e, down: true) }
+    override func keyUp(with e: NSEvent) { key(e, down: false) }
+
+    // ⌘ + touche : laisser passer ⌘Q, ⌘W et ⌘M au Mac, le reste va au téléphone (⌘C → Ctrl+C…).
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard window?.firstResponder === self, e.type == .keyDown else { return false }
+        let c = e.charactersIgnoringModifiers?.lowercased() ?? ""
+        if e.modifierFlags.contains(.command) && ["q", "w", "m", "h"].contains(c) { return false }
+        key(e, down: true)
+        key(e, down: false)
+        return true
+    }
+
+    private func key(_ e: NSEvent, down: Bool) {
+        guard let s = session else { return }
+        let m = meta(e.modifierFlags)
+        if let code = StationView.special[e.keyCode] {
+            s.key(down ? 0 : 1, code, m)
+            return
+        }
+        // Raccourcis : Ctrl/⌘ + lettre → KEYCODE_A…Z avec Ctrl.
+        if m & 0x3000 != 0 {
+            if let c = e.charactersIgnoringModifiers?.lowercased().unicodeScalars.first,
+               c.value >= 97 && c.value <= 122 {
+                s.key(down ? 0 : 1, 29 + Int32(c.value - 97), m)
+            }
+            return
+        }
+        // Texte : déjà composé par le Mac (AZERTY, accents, touches mortes).
+        if down, let t = e.characters, !t.isEmpty,
+           t.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 && !(0xF700...0xF8FF).contains($0.value) }) {
+            s.text(t)
+        }
+    }
+}
+
+extension CGFloat {
+    func clamped(_ lo: CGFloat, _ hi: CGFloat) -> CGFloat { Swift.min(Swift.max(self, lo), hi) }
+}
