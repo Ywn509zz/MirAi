@@ -52,6 +52,8 @@ public final class Server {
     private Windows windows;
     private DataOutputStream out;
     private boolean panelOff;
+    private boolean boost = true;
+    private Perf perf;
     private float panelHz = 60;
 
     public static void main(String[] args) throws Exception {
@@ -66,6 +68,7 @@ public final class Server {
                 case "dpi": s.dpi = Integer.parseInt(v); break;
                 case "fps": s.fps = Integer.parseInt(v); break;
                 case "panel": s.panelOff = v.equals("off"); break;
+                case "perf": s.boost = !v.equals("off"); break;
                 default: break;
             }
         }
@@ -109,6 +112,7 @@ public final class Server {
         final Clipboard clipboard = clip;
         daemon(() -> readControl(control, input, clipboard), "station-control");
         if (panelOff) Panel.set(false);
+        if (boost) { perf = new Perf(); if (!perf.apply()) perf = null; }
 
         try {
             encodeLoop();
@@ -117,6 +121,7 @@ public final class Server {
         } finally {
             running = false;
             if (panelOff) Panel.set(true);
+            if (perf != null) perf.restore();
             if (windows != null) windows.publish("");
             display.release();
             try { video.close(); control.close(); } catch (IOException ignored) {}

@@ -39,7 +39,7 @@ final class Session {
             onEnd?("Serveur Station introuvable dans l'app."); return
         }
         let args = ["w=\(size.w)", "h=\(size.h)", "dpi=\(size.dpi)", "fps=\(Prefs.fps)",
-                    "panel=\(Prefs.panelOff ? "off" : "on")"]
+                    "panel=\(Prefs.panelOff ? "off" : "on")", "perf=\(Prefs.boost ? "on" : "off")"]
         let ready = DispatchSemaphore(value: 0)
         var signaled = false
         DispatchQueue.global(qos: .userInitiated).async { [self] in

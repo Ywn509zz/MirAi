@@ -29,6 +29,12 @@ enum Prefs {
         set { d.set(Double(newValue), forKey: "renderScale") }
     }
 
+    /// Profil Station : téléphone plus réactif et bridage thermique un peu plus tardif.
+    static var boost: Bool {
+        get { d.object(forKey: "boost") as? Bool ?? true }
+        set { d.set(newValue, forKey: "boost") }
+    }
+
     static var showStats: Bool {
         get { d.bool(forKey: "showStats") }
         set { d.set(newValue, forKey: "showStats") }

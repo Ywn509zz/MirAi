@@ -124,6 +124,7 @@ final class HomeController: NSObject {
     private let render = NSSegmentedControl(labels: ["Natif", "Équilibré", "Performance"], trackingMode: .selectOne,
                                             target: nil, action: nil)
     private let panel = NSSwitch()
+    private let boost = NSSwitch()
     private let connect = NSButton(title: "Se connecter", target: nil, action: nil)
     private let message = label("", 12, .medium, Palette.lilac)
     private var devices: [Device] = []
@@ -134,7 +135,7 @@ final class HomeController: NSObject {
 
     override init() {
         adb = Adb()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 660),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
                           styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
@@ -182,6 +183,8 @@ final class HomeController: NSObject {
         render.selectedSegment = Prefs.renderScale > 0.9 ? 0 : Prefs.renderScale > 0.7 ? 1 : 2
         panel.state = Prefs.panelOff ? .on : .off
         panel.target = self; panel.action = #selector(panelChanged)
+        boost.state = Prefs.boost ? .on : .off
+        boost.target = self; boost.action = #selector(boostChanged)
 
         let settings = NSGridView(views: [
             [label("Fluidité", 13, .medium, Palette.text), fps],
@@ -193,6 +196,9 @@ final class HomeController: NSObject {
             [label("Écran du téléphone éteint", 13, .medium, Palette.text), panel],
             [NSGridCell.emptyContentView, label("Économise la batterie. Le téléphone reste verrouillé.",
                                                 12, .regular, Palette.muted)],
+            [label("Boost Station", 13, .medium, Palette.text), boost],
+            [NSGridCell.emptyContentView, label("Le téléphone se bride un peu plus tard en chauffant, pendant la Station seulement.",
+                                                12, .regular, Palette.muted)],
         ])
         settings.rowSpacing = 10
         settings.columnSpacing = 18
@@ -200,6 +206,7 @@ final class HomeController: NSObject {
         settings.row(at: 1).topPadding = -4
         settings.row(at: 4).topPadding = -4
         settings.row(at: 6).topPadding = -4
+        settings.row(at: 8).topPadding = -4
 
         connect.bezelStyle = .rounded
         connect.controlSize = .large
@@ -305,6 +312,7 @@ final class HomeController: NSObject {
     @objc private func fpsChanged() { Prefs.fps = [60, 90, 120, 144][fps.selectedSegment]; updateFpsNote() }
     @objc private func qualityChanged() { Prefs.quality = quality.selectedSegment }
     @objc private func renderChanged() { Prefs.renderScale = [1, 0.75, 0.6][render.selectedSegment] }
+    @objc private func boostChanged() { Prefs.boost = boost.state == .on }
     @objc private func panelChanged() { Prefs.panelOff = panel.state == .on }
 
     @objc private func connectPressed() {
