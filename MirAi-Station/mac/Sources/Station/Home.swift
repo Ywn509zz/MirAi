@@ -132,6 +132,7 @@ final class HomeController: NSObject {
     private var picked: Device?
     private var timer: Timer?
     var onConnect: ((Adb, Device) -> Void)?
+    private var pairer: PairController?
 
     override init() {
         adb = Adb()
@@ -219,7 +220,7 @@ final class HomeController: NSObject {
         let footer = NSStackView(views: [message, NSView(), connect])
         let stack = NSStackView(views: [
             header,
-            section("Téléphones"), list, empty,
+            phonesHeader(), list, empty,
             section("Réglages"), settings,
             NSView(), footer,
         ])
@@ -239,6 +240,27 @@ final class HomeController: NSObject {
             footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
         updateFpsNote()
+    }
+
+    /// « Téléphones » + lien « Associer un téléphone » à droite.
+    private func phonesHeader() -> NSView {
+        let link = NSButton(title: "+  Associer un téléphone", target: self, action: #selector(pairPressed))
+        link.isBordered = false
+        link.attributedTitle = NSAttributedString(string: "+  Associer un téléphone", attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: Palette.lilac])
+        let row = NSStackView(views: [section("Téléphones"), NSView(), link])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalToConstant: 560).isActive = true
+        return row
+    }
+
+    @objc private func pairPressed() {
+        guard let adb else { return }
+        if pairer == nil {
+            pairer = PairController(adb: adb)
+            pairer?.onPaired = { [weak self] in self?.refreshDevices() }
+        }
+        pairer?.present(over: window)
     }
 
     private func section(_ s: String) -> NSTextField {

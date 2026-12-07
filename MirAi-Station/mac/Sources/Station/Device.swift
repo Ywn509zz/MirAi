@@ -54,6 +54,7 @@ final class Adb {
     /// Téléphones prêts, un seul par modèle (adb Wi‑Fi liste parfois le même deux fois).
     /// Les détails (nom, version, fréquence d'écran) sont lus une fois puis gardés.
     func devices() -> [Device] {
+        reconnectKnown()
         var seen = Set<String>()
         var out: [Device] = []
         let lines = run(["devices", "-l"]).split(separator: "\n").dropFirst()
@@ -66,6 +67,9 @@ final class Adb {
             let model = line.split(separator: " ").first(where: { $0.hasPrefix("model:") })
                 .map { String($0.dropFirst(6)).replacingOccurrences(of: "_", with: " ") } ?? serial
             guard seen.insert(model).inserted else { continue }
+            if serial.contains(":") && !serial.contains("._adb-tls-connect.") && !Prefs.knownAddrs.contains(serial) {
+                Prefs.remember(serial)
+            }
             out.append(detail(serial: serial, model: model))
         }
         return out

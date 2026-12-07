@@ -46,6 +46,18 @@ enum Prefs {
         set { d.set(newValue, forKey: "showStats") }
     }
 
+    /// Adresses « ip:port » des téléphones déjà associés en Wi‑Fi (reconnexion automatique).
+    static var knownAddrs: [String] {
+        get { d.stringArray(forKey: "knownAddrs") ?? [] }
+        set { d.set(newValue, forKey: "knownAddrs") }
+    }
+
+    static func remember(_ addr: String) {
+        var list = knownAddrs.filter { $0 != addr }
+        list.insert(addr, at: 0)
+        knownAddrs = Array(list.prefix(10))
+    }
+
     static var lastDevice: String? {
         get { d.string(forKey: "lastDevice") }
         set { d.set(newValue, forKey: "lastDevice") }

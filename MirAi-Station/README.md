@@ -46,7 +46,12 @@ Mesuré : Galaxy A52 ≈ 76 i/s en mode 90 (écran 90 Hz), Galaxy S7 ≈ 40 i/s
 ```sh
 mac/build.sh                       # → mac/build/MirAi Station.app (serveur inclus)
 open "mac/build/MirAi Station.app"
+mac/package.sh                     # → mac/build/MirAi-Station-0.2.dmg (installateur)
 ```
+
+Pour un nouveau téléphone en Wi‑Fi : « + Associer un téléphone » dans l'accueil (adresse
+et code à 6 chiffres affichés par l'écran Débogage sans fil). L'app le passe sur un port
+fixe (5555) et s'y reconnecte ensuite toute seule.
 
 Il faut adb (Android platform-tools) et le téléphone en débogage USB ou
 débogage sans fil. Sans box ni internet : connecter le Mac au point d'accès du
