@@ -694,9 +694,9 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
             // ressort vif, à peine sous-amorti : la barre monte franchement, dépasse d'un rien (~3 %) et se pose
             val up = target[i] > level[i]
             // infrabasses, boum et aigus sont plus nerveux
-            val edge = if (i <= 1 || i == n - 1) 1.35f else 1f
-            val stiff = (if (up) 560f else 240f) * edge
-            val damp = 2f * kotlin.math.sqrt(stiff) * (if (up) 0.75f else 0.85f)
+            val edge = if (i <= 1 || i == n - 1) 1.15f else 1f
+            val stiff = (if (up) 380f else 170f) * edge
+            val damp = 2f * kotlin.math.sqrt(stiff) * (if (up) 0.8f else 0.9f)
             speed[i] += (stiff * (target[i] - level[i]) - damp * speed[i]) * dt
             level[i] = (level[i] + speed[i] * dt).coerceIn(0f, 1.12f)
             if (kotlin.math.abs(speed[i]) > 0.01f || kotlin.math.abs(target[i] - level[i]) > 0.005f) moving = true
@@ -708,10 +708,11 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
     override fun onDetachedFromWindow() { if (acquired) { acquired = false; AudioLevels.release() }; removeCallbacks(frame); super.onDetachedFromWindow() }
 
     override fun onDraw(canvas: Canvas) {
-        val bw = width / (n * 2f - 1f)
+        // barres fines, espacées d'un peu plus que leur largeur (comme sur l'iPhone)
+        val bw = width / (n + (n - 1) * GAP)
         for (i in 0 until n) {
             val bh = (height * level[i]).coerceIn(bw, height.toFloat())
-            val x = i * bw * 2f
+            val x = i * bw * (1f + GAP)
             val top = (height - bh) / 2f
             canvas.drawRoundRect(x, top, x + bw, top + bh, bw / 2f, bw / 2f, paint)
         }
@@ -721,6 +722,8 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         /** Hauteur la plus basse en lecture (presque un point) et au repos (en pause). */
         const val MIN = 0.12f
         const val REST = 0.3f
+        /** Écart entre deux barres, en largeurs de barre. */
+        const val GAP = 1.6f
     }
 }
 

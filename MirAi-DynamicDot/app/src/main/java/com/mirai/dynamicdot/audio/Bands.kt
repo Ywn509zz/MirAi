@@ -26,10 +26,10 @@ class Bands {
     /** Correction de pente : la musique a naturellement beaucoup moins d'énergie dans les aigus. */
     private val tilt = floatArrayOf(0f, 0f, 0f, 0.5f, 1f, 2f)
     /** Part du mouvement (temps forts) face à la puissance, et vitesse de l'enveloppe, par barre. */
-    private val moveShare = floatArrayOf(0.6f, 0.55f, 0.5f, 0.5f, 0.55f, 0.65f)
-    private val envSpeed = floatArrayOf(0.5f, 0.55f, 0.35f, 0.3f, 0.4f, 0.5f)
+    private val moveShare = floatArrayOf(0.45f, 0.42f, 0.35f, 0.35f, 0.38f, 0.45f)
+    private val envSpeed = floatArrayOf(0.4f, 0.45f, 0.3f, 0.25f, 0.3f, 0.4f)
     /** Poids de l'attaque (montée brutale d'une capture à l'autre). */
-    private val punch = floatArrayOf(0.03f, 0.05f, 0.01f, 0f, 0.02f, 0.04f)
+    private val punch = floatArrayOf(0.015f, 0.025f, 0f, 0f, 0.01f, 0.02f)
     /** Barres vives (peu lissées) : infrabasses, boum, aigus. */
     private val sharp = booleanArrayOf(true, true, false, false, false, true)
 
@@ -79,7 +79,7 @@ class Bands {
             for (k in from until to) energy += re[k] * re[k] + im[k] * im[k]
             total += energy
             val raw = 10f * log10(energy + 1e-3f) + tilt[b]
-            db[b] = if (sharp[b]) raw * 0.88f + prev[b] * 0.12f else raw * 0.7f + prev[b] * 0.3f
+            db[b] = if (sharp[b]) raw * 0.75f + prev[b] * 0.25f else raw * 0.6f + prev[b] * 0.4f
             prev[b] = raw
         }
         val loud = total > 0.05f
@@ -134,6 +134,6 @@ class Bands {
     companion object {
         /** Nombre de barres de l'égaliseur. */
         const val N = 6
-        private const val RANGE = 24f
+        private const val RANGE = 28f
     }
 }
