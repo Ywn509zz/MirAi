@@ -501,6 +501,7 @@ class DotController(val app: Application) {
                     "airpods_spatial" -> { setSpatial(i.getBooleanExtra("on", true)); pushPodsState(); if (mode == Mode.EXP_PODS) render() }
                     "airpods_state" -> pushPodsState()
                     "airpods_case" -> showCase(CaseInfo(80, 75, 60, false, false, true, connected = podsUp))
+                    "ble_probe" -> bleProbe()
                     "airpods_beacon" -> i.getByteArrayExtra("d")?.let { onBeacon(it, i.getIntExtra("rssi", -100)) }
                     "airpods_low" -> showFlash(FlashInfo(FlashInfo.Kind.PODS_LOW, "Batterie faible", i.getIntExtra("level", 20)), 3200)
                     "headphones" -> showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, i.getStringExtra("name") ?: "Écouteurs", i.getIntExtra("level", -1)), 2600)
@@ -2089,17 +2090,44 @@ class DotController(val app: Application) {
         }
         try {
             val filter = android.bluetooth.le.ScanFilter.Builder()
-                .setManufacturerData(0x004C, byteArrayOf(0x07, 0x19), byteArrayOf(0xFF.toByte(), 0xFF.toByte())).build()
+                .setManufacturerData(0x004C, byteArrayOf(0x07), byteArrayOf(0xFF.toByte())).build()
             val set = android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED).build()
             scanner.startScan(listOf(filter), set, cb)
             caseScanning = cb
         } catch (t: Throwable) { log("AirPods : balise non suivie ici ($t)") }
     }
 
+    /** Diagnostic : 20 s de scan sans filtre, résumé dans le journal (balises Apple par type). */
+    private fun bleProbe() {
+        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null }
+            ?: run { log("sonde BLE : pas de scanner"); return }
+        var all = 0
+        val apple = HashMap<String, Int>()
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(type: Int, r: android.bluetooth.le.ScanResult) {
+                all++
+                val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
+                val k = if (d.size >= 2) "%02X %02X".format(d[0], d[1]) else "?"
+                apple[k] = (apple[k] ?: 0) + 1
+                if (d.isNotEmpty() && d[0].toInt() == 0x07) log("sonde BLE : proximité Apple rssi=${r.rssi} ${d.take(12).joinToString(" ") { "%02X".format(it) }}")
+            }
+            override fun onScanFailed(errorCode: Int) { log("sonde BLE : échec $errorCode") }
+        }
+        try {
+            scanner.startScan(null, android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+            log("sonde BLE : démarrée")
+        } catch (t: Throwable) { log("sonde BLE : impossible ($t)"); return }
+        main.postDelayed({
+            try { scanner.stopScan(cb) } catch (_: Throwable) {}
+            log("sonde BLE : $all annonces, Apple par type : $apple")
+        }, 20000)
+    }
+
     /** Une balise du boîtier (fil principal). La fenêtre s'ouvre quand le couvercle passe de fermé à ouvert. */
     private fun onBeacon(d: ByteArray, rssi: Int) {
+        dlog("AirPods : balise reçue (${d.size} octets, rssi=$rssi) ${d.take(10).joinToString(" ") { "%02X".format(it) }}")
         if (d.size < 11 || d[0].toInt() != 0x07) return
-        if (rssi < -68) return // seulement un boîtier tout près du téléphone
+        if (rssi < -75) return // seulement un boîtier tout près du téléphone
         val status = d[5].toInt() and 0xFF
         val podsB = d[6].toInt() and 0xFF
         val flagsCase = d[7].toInt() and 0xFF
@@ -2283,6 +2311,28 @@ class DotController(val app: Application) {
      * passe à 20 %, puis à 10 %. Une seule fois par seuil, jusqu'à ce qu'ils soient rechargés.
      */
     private var podsLowAt = 101
+
+    /**
+     * Boîtier ouvert, détecté par le canal des AirPods : appairés à ce téléphone, ils n'émettent pas la balise
+     * « boîtier » (type 0x07) que voit l'iPhone. Mais ouvrir le couvercle les reconnecte : s'ils se reconnectent
+     * avec les deux écouteurs encore dans le boîtier, c'est qu'on vient de l'ouvrir. La pop-up montre alors la
+     * charge qu'ils envoient eux-mêmes (écouteurs et boîtier).
+     */
+    private var caseWatchUntil = 0L
+    private var earL = -1
+    private var earR = -1
+    private fun caseOpenedCheck() {
+        val now = SystemClock.uptimeMillis()
+        if (now > caseWatchUntil || earL != 2 || earR != 2) return
+        val b = podsBattery ?: return
+        if (b.case < 0 && b.left < 0 && b.right < 0) return
+        caseWatchUntil = 0L
+        if (!screenOn || !glass.podsPopup || now - caseShownAt < 8000) return
+        caseShownAt = now
+        log("AirPods : boîtier ouvert, reconnectés (G ${b.left}, D ${b.right}, boîtier ${b.case})")
+        flash = null
+        showCase(CaseInfo(b.left, b.right, b.case, b.leftCharging, b.rightCharging, b.caseCharging, connected = true))
+    }
     private fun podsLowAlert(before: AirPodsLink.Battery?, b: AirPodsLink.Battery) {
         val worn = listOfNotNull(
             b.left.takeIf { it >= 0 && !b.leftCharging },
@@ -2308,7 +2358,7 @@ class DotController(val app: Application) {
         return AirPodsLink(adapter, mac.uppercase(), main, object : AirPodsLink.Listener {
             override fun onLink(up: Boolean, error: String?) {
                 podsUp = up
-                if (up) linkUpAt = SystemClock.uptimeMillis()
+                if (up) { linkUpAt = SystemClock.uptimeMillis(); caseWatchUntil = linkUpAt + 8000 } else { earL = -1; earR = -1 }
                 log(if (up) "AirPods : canal de contrôle connecté" else "AirPods : canal fermé${error?.let { " ($it)" } ?: ""}")
                 val todo = podsTodo; podsTodo = null
                 if (up) todo?.let { t -> pods?.let(t) }
@@ -2321,6 +2371,7 @@ class DotController(val app: Application) {
                 podsBattery = b
                 pushPodsState()
                 podsLowAlert(before, b)
+                caseOpenedCheck()
                 if (first) log("AirPods : batterie G ${b.left} %, D ${b.right} %, boîtier ${b.case} %")
                 val dev = pods?.device
                 if (first && dev != null && flash?.kind == FlashInfo.Kind.HEADPHONES && b.buds >= 0) showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, nameOf(dev), b.buds), 2600)
@@ -2338,6 +2389,8 @@ class DotController(val app: Application) {
                 if (shown != 0 && shown != m && !justLinked) showFlash(FlashInfo(FlashInfo.Kind.LISTEN, modeName(m), m), 1800)
             }
             override fun onEar(primary: Int, secondary: Int) {
+                earL = primary; earR = secondary
+                caseOpenedCheck()
                 val n = listOf(primary, secondary).count { it == 0 }
                 val prev = inEar
                 inEar = n

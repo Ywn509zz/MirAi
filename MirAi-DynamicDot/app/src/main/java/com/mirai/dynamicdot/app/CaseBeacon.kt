@@ -42,9 +42,10 @@ object CaseBeacon {
         try {
             if (on) {
                 val filter = ScanFilter.Builder()
-                    .setManufacturerData(0x004C, byteArrayOf(0x07, 0x19), byteArrayOf(0xFF.toByte(), 0xFF.toByte())).build()
+                    .setManufacturerData(0x004C, byteArrayOf(0x07), byteArrayOf(0xFF.toByte())).build()
                 val set = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
-                s.startScan(listOf(filter), set, pending(c))
+                val r = s.startScan(listOf(filter), set, pending(c))
+                Log.i("MiraiDot", "balise du boîtier : scan démarré par l'app (code $r)")
             } else s.stopScan(pending(c))
         } catch (t: Throwable) { Log.w("MiraiDot", "balise du boîtier : scan impossible ($t)") }
     }
@@ -61,7 +62,12 @@ class CaseScanReceiver : BroadcastReceiver() {
 class CaseResultReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         @Suppress("DEPRECATION")
-        val list = i.getParcelableArrayListExtra<ScanResult>(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT) ?: return
+        val list = i.getParcelableArrayListExtra<ScanResult>(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT)
+        if (list == null) {
+            Log.i("MiraiDot", "balise du boîtier : réveil sans résultat (erreur ${i.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)})")
+            return
+        }
+        Log.i("MiraiDot", "balise du boîtier : ${list.size} résultat(s), rssi ${list.joinToString { it.rssi.toString() }}")
         for (r in list) {
             val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: continue
             AirPods.command(c, "airpods_beacon") { putExtra("d", d); putExtra("rssi", r.rssi) }
