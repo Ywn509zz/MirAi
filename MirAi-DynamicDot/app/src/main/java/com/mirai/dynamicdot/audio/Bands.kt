@@ -1,32 +1,63 @@
 package com.mirai.dynamicdot.audio
 
 import kotlin.math.hypot
-import kotlin.math.pow
+import kotlin.math.log10
 
 /**
- * Transforme une FFT (format Visualizer : re/im sur 8 bits) en 4 bandes 0..1, graves → aigus,
- * comme les visualiseurs « live » (iOS, Boring Notch) : bandes en échelle logarithmique,
- * gain automatique par bande (chaque barre utilise toute sa hauteur), montée vive et descente douce.
+ * Transforme une FFT (format Visualizer : re/im sur 8 bits) en 4 bandes 0..1 :
+ * graves (90–280 Hz), bas-médiums (280 Hz–1 kHz), hauts-médiums (1–4 kHz), aigus (4–16 kHz).
+ *
+ * Chaque barre montre la puissance réelle de sa bande, en décibels comme l'oreille, avec un seul gain
+ * automatique pour les quatre (le pic récent, toutes bandes confondues) : beaucoup de basses, la barre
+ * de gauche est haute ; une cymbale, celle de droite. S'y ajoute le mouvement de la bande dans
+ * la dernière seconde (entre son creux et son pic récents), pour que chaque temps fort se voie.
  */
 class Bands {
-    private val edges = intArrayOf(1, 3, 8, 24, 80)
-    private val peak = FloatArray(4) { 6f }
+    private val lo = floatArrayOf(90f, 280f, 1000f, 4000f)
+    private val hi = floatArrayOf(280f, 1000f, 4000f, 16000f)
+    /** Correction de pente : la musique a naturellement beaucoup moins d'énergie dans les aigus. */
+    private val tilt = floatArrayOf(0f, 0f, 3f, 6f)
+    private val envHi = FloatArray(4)
+    private val envLo = FloatArray(4) { 200f }
+    private val prev = FloatArray(4)
     private val out = FloatArray(4)
+    private var ref = 0f
 
-    /** @return les 4 bandes, et vrai si le son est audible (pas un silence). */
-    fun compute(fft: ByteArray): Pair<FloatArray, Boolean> {
+    /**
+     * @param rateMilliHz fréquence d'échantillonnage donnée par Visualizer (en mHz).
+     * @return les 4 bandes, et vrai si le son est audible (pas un silence).
+     */
+    fun compute(fft: ByteArray, rateMilliHz: Int = 48_000_000): Pair<FloatArray, Boolean> {
         val bins = fft.size / 2
+        val hzPerBin = (rateMilliHz / 1000f).coerceAtLeast(8000f) / 2f / bins
         var loud = false
+        val db = FloatArray(4)
         for (b in 0 until 4) {
-            val from = edges[b].coerceAtMost(bins - 1); val to = edges[b + 1].coerceAtMost(bins)
-            var sum = 0f; var n = 0
-            for (k in from until to) { sum += hypot(fft[2 * k].toFloat(), fft[2 * k + 1].toFloat()); n++ }
-            val mag = if (n > 0) sum / n else 0f
-            if (mag > 1.5f) loud = true
-            // gain automatique : le pic récent de la bande sert de plafond, il redescend lentement
-            peak[b] = maxOf(mag, peak[b] * 0.985f, 6f)
-            out[b] = (mag / peak[b]).coerceIn(0f, 1f).pow(0.75f)
+            val from = (lo[b] / hzPerBin).toInt().coerceIn(1, bins - 1)
+            val to = (hi[b] / hzPerBin).toInt().coerceIn(from + 1, bins)
+            var energy = 0f
+            for (k in from until to) {
+                val m = hypot(fft[2 * k].toFloat(), fft[2 * k + 1].toFloat())
+                energy += m * m
+            }
+            if (energy > 4f) loud = true
+            val raw = 10f * log10(energy + 1f) + tilt[b]
+            db[b] = raw * 0.7f + prev[b] * 0.3f // léger lissage avec la capture précédente
+            prev[b] = raw
+        }
+        // gain commun : suit vite le pic, redescend doucement (~3 dB/s à 20 captures/s)
+        val top = db.max()
+        ref = if (top > ref) top else ref - 0.15f
+        for (b in 0 until 4) {
+            val level = ((db[b] - (ref - RANGE)) / RANGE).coerceIn(0f, 1f)
+            // enveloppe de la bande : pic et creux récents, qui se rejoignent en ~1 s
+            envHi[b] = maxOf(db[b], envHi[b] - 0.3f)
+            envLo[b] = minOf(db[b], envLo[b] + 0.3f)
+            val move = ((db[b] - envLo[b]) / maxOf(envHi[b] - envLo[b], 6f)).coerceIn(0f, 1f)
+            out[b] = (level * 0.5f + move * 0.5f).coerceIn(0f, 1f)
         }
         return out.copyOf() to loud
     }
+
+    private companion object { const val RANGE = 22f }
 }

@@ -274,8 +274,12 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
     private var dragTarget = FloatArray(3)
     var dragProgress = 0f; private set
 
-    fun beginCollapseDrag(tw: Int, th: Int, tr: Float) {
+    /** Faux : la forme grandit sous le doigt (ouverture d'une app) sans effacer le contenu. */
+    var dragFade = true
+
+    fun beginCollapseDrag(tw: Int, th: Int, tr: Float, fade: Boolean = true) {
         anim?.cancel()
+        dragFade = fade
         dragFrom = floatArrayOf(pw, ph, pr)
         dragTarget = floatArrayOf(tw.toFloat(), th.toFloat(), tr)
         dragProgress = 0f
@@ -289,10 +293,15 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         ph = dragFrom[1] + (dragTarget[1] - dragFrom[1]) * e
         pr = dragFrom[2] + (dragTarget[2] - dragFrom[2]) * e
         current?.let { v ->
-            v.alpha = (1f - e * 1.6f).coerceIn(0f, 1f)
-            val s = 1f - 0.08f * e
-            v.scaleX = s; v.scaleY = s
-            blurView(v, 9f * density * e)
+            if (dragFade) {
+                v.alpha = (1f - e * 1.6f).coerceIn(0f, 1f)
+                val s = 1f - 0.08f * e
+                v.scaleX = s; v.scaleY = s
+                blurView(v, 9f * density * e)
+            } else {
+                // le contenu reste lisible et descend avec la forme
+                v.alpha = (1f - (e - 0.55f).coerceAtLeast(0f) * 2.2f).coerceIn(0f, 1f)
+            }
         }
         if (secView != null) layoutSecondary()
         invalidate()
@@ -535,6 +544,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
     private var swiped = false
     private var collapsing = false
     private var panelDrag = false
+    private var openDrag = false
     private var vt: android.view.VelocityTracker? = null
 
     /**
@@ -545,7 +555,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                swipeY = e.rawY; swipeX = e.rawX; swiped = false; panelDrag = false
+                swipeY = e.rawY; swipeX = e.rawX; swiped = false; panelDrag = false; openDrag = false
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -567,7 +577,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                swipeY = e.rawY; swipeX = e.rawX; swiped = false; panelDrag = false
+                swipeY = e.rawY; swipeX = e.rawX; swiped = false; panelDrag = false; openDrag = false
                 vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
                 pressIn()
                 longFired = false
@@ -580,12 +590,13 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
                 val dx = e.rawX - swipeX
                 if (!swiped && abs(dy) > slop * 1.5f && abs(dy) > abs(dx) * 1.2f) {
                     swiped = true
-                    if (dy > 0) { panelDrag = c.panelDragStart() }
+                    if (dy > 0) { openDrag = c.openDragStart(); if (!openDrag) panelDrag = c.panelDragStart() }
                     else { collapsing = c.collapseDragStart(); swipeY = e.rawY }
                 } else if (!swiped && abs(dx) > slop * 2.5f && abs(dx) > abs(dy) * 1.5f) {
                     swiped = true
                     c.onSwipeSide()
                 }
+                if (openDrag) { c.openDragMove(dy); return true }
                 if (panelDrag) { c.panelDragMove(dy); return true }
                 if (collapsing) { c.collapseDragMove(-(e.rawY - swipeY)); return true }
             }
@@ -597,7 +608,15 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
                 // Annulé avant d'avoir été reconnu, mais le doigt est bien descendu / monté
                 if (!swiped && abs(dy) > slop && abs(dy) > abs(e.rawX - swipeX) * 1.2f) {
                     swiped = true
-                    if (dy > 0) { panelDrag = c.panelDragStart(); if (panelDrag) c.panelDragMove(dy) } else c.onSwipeUp()
+                    if (dy > 0) {
+                        openDrag = c.openDragStart()
+                        if (openDrag) c.openDragMove(dy) else { panelDrag = c.panelDragStart(); if (panelDrag) c.panelDragMove(dy) }
+                    } else c.onSwipeUp()
+                }
+                if (openDrag) {
+                    openDrag = false
+                    c.openDragEnd(if (e.actionMasked == MotionEvent.ACTION_CANCEL) 0f else vy)
+                    return true
                 }
                 if (collapsing) {
                     collapsing = false
@@ -617,15 +636,16 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
 }
 
 /**
- * Quatre barres d'égaliseur. Elles suivent le son réel quand Android le permet (AudioLevels),
- * sinon un mouvement « vivant » façon iOS : chaque barre vise une hauteur au hasard et y glisse.
- * Redessinées à chaque image de l'écran (60, 90 ou 120 Hz selon l'appareil).
+ * Quatre barres d'égaliseur, façon iOS. Elles suivent le son réel quand Android le permet (AudioLevels),
+ * sinon elles animent seules. Chaque barre va du simple point à toute la hauteur, centrée,
+ * et rejoint sa cible par un ressort vif avec un tout petit rebond, à 60 images/s.
  */
 class EqView(ctx: Context, barColor: Int) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColor }
     private val n = 4
-    private val level = FloatArray(n) { 0.3f }
-    private val target = FloatArray(n) { 0.3f }
+    private val level = FloatArray(n) { REST }
+    private val speed = FloatArray(n)
+    private val target = FloatArray(n) { REST }
     private val nextPick = LongArray(n)
     private val rnd = java.util.Random()
     private var lastFrame = 0L
@@ -636,62 +656,75 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         set(v) { if (paint.color != v) { paint.color = v; invalidate() } }
 
     var playing = false
-        set(v) { field = v; sync(); invalidate() }
+        set(v) { field = v; sync(); if (!v) postOnAnimation(frame); invalidate() }
 
     private val frame = object : Runnable {
         override fun run() {
-            if (!playing || !isAttachedToWindow) return
-            step()
+            if (!isAttachedToWindow) return
+            val moving = step()
             invalidate()
-            // ~30 images/s suffisent à des barres de 4 px : chaque image redessine aussi l'écran (SurfaceFlinger),
-            // les suivre à 90/120 Hz coûtait cher pour rien. Les mouvements du Dot, eux, restent à pleine fréquence.
-            postOnAnimationDelayed(this, 26)
+            // 60 images/s : assez pour un mouvement net, sans suivre l'écran à 120 Hz pour 4 barres
+            if (playing || moving) postOnAnimationDelayed(this, 14)
         }
     }
 
     private fun sync() {
         val want = playing && isAttachedToWindow
-        if (want && !acquired) { acquired = true; AudioLevels.acquire(); removeCallbacks(frame); postOnAnimation(frame) }
-        if (!want && acquired) { acquired = false; AudioLevels.release(); removeCallbacks(frame) }
+        if (want && !acquired) { acquired = true; AudioLevels.acquire(); removeCallbacks(frame); lastFrame = 0L; postOnAnimation(frame) }
+        if (!want && acquired) { acquired = false; AudioLevels.release() }
     }
 
-    private fun step() {
+    /** @return vrai tant qu'une barre bouge encore (pour finir l'animation après une pause). */
+    private fun step(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        val dt = if (lastFrame == 0L) 16f else (now - lastFrame).coerceIn(1, 64).toFloat()
+        val dt = if (lastFrame == 0L) 0.016f else ((now - lastFrame).coerceIn(1, 50)) / 1000f
         lastFrame = now
-        val live = AudioLevels.bands()
+        val live = if (playing) AudioLevels.bands() else null
+        var moving = false
         for (i in 0 until n) {
-            // amplitude un peu resserrée et mouvement plus posé (moins nerveux)
-            if (live != null) target[i] = 0.26f + 0.64f * live[i]
-            else if (now >= nextPick[i]) {
-                target[i] = 0.28f + 0.6f * rnd.nextFloat().let { it * it * 0.6f + it * 0.4f }
-                nextPick[i] = now + 150 + rnd.nextInt(220)
+            target[i] = when {
+                !playing -> REST
+                live != null -> MIN + (1f - MIN) * live[i]
+                now >= nextPick[i] -> {
+                    nextPick[i] = now + 180 + rnd.nextInt(260)
+                    MIN + (1f - MIN) * rnd.nextFloat().let { it * 0.35f + it * it * 0.65f }
+                }
+                else -> target[i]
             }
-            // montée assez vive, descente douce (comme un vumètre), indépendante de la fréquence d'affichage
-            val k = if (target[i] > level[i]) 0.013f else 0.0065f
-            val a = 1f - exp(-k * dt)
-            level[i] += (target[i] - level[i]) * a
+            // ressort vif, à peine sous-amorti : la barre monte franchement, dépasse d'un rien (~3 %) et se pose
+            val up = target[i] > level[i]
+            val stiff = if (up) 560f else 240f
+            val damp = 2f * kotlin.math.sqrt(stiff) * (if (up) 0.75f else 0.85f)
+            speed[i] += (stiff * (target[i] - level[i]) - damp * speed[i]) * dt
+            level[i] = (level[i] + speed[i] * dt).coerceIn(0f, 1.12f)
+            if (kotlin.math.abs(speed[i]) > 0.01f || kotlin.math.abs(target[i] - level[i]) > 0.005f) moving = true
         }
+        return moving
     }
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); sync() }
-    override fun onDetachedFromWindow() { playing.let { }; if (acquired) { acquired = false; AudioLevels.release() }; removeCallbacks(frame); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { if (acquired) { acquired = false; AudioLevels.release() }; removeCallbacks(frame); super.onDetachedFromWindow() }
 
     override fun onDraw(canvas: Canvas) {
         val bw = width / (n * 2f - 1f)
         for (i in 0 until n) {
-            val k = if (playing) level[i] else 0.3f
-            val bh = maxOf(bw, height * k)
+            val bh = (height * level[i]).coerceIn(bw, height.toFloat())
             val x = i * bw * 2f
             val top = (height - bh) / 2f
             canvas.drawRoundRect(x, top, x + bw, top + bh, bw / 2f, bw / 2f, paint)
         }
     }
+
+    private companion object {
+        /** Hauteur la plus basse en lecture (presque un point) et au repos (en pause). */
+        const val MIN = 0.12f
+        const val REST = 0.3f
+    }
 }
 
 /** Pictogrammes dessinés au trait : pas de ressources à charger dans SystemUI. */
 class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
-    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, LOCK, SEND, REPLY }
+    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, LOCK, SEND, REPLY, HEADPHONES, BELL, BELL_OFF, VIBRATE, REC, ARROW, ANC, TRANSPARENCY, ADAPTIVE, NOISE_OFF, HEART, HEART_FILLED, SPEAKER }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = glyphColor
@@ -792,6 +825,119 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
                 }, p)
                 c.drawLine(cx - s * .3f, cy - s * .12f, cx - s * .08f, cy - s * .34f, p)
                 c.drawLine(cx - s * .3f, cy - s * .12f, cx - s * .08f, cy + s * .1f, p)
+            }
+            Kind.HEADPHONES -> {
+                // arceau et deux oreillettes
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .1f
+                c.drawArc(cx - s * .32f, cy - s * .36f, cx + s * .32f, cy + s * .28f, 180f, 180f, false, p)
+                c.drawLine(cx - s * .32f, cy - s * .04f, cx - s * .32f, cy + s * .08f, p)
+                c.drawLine(cx + s * .32f, cy - s * .04f, cx + s * .32f, cy + s * .08f, p)
+                p.style = Paint.Style.FILL
+                c.drawRoundRect(cx - s * .4f, cy + s * .02f, cx - s * .18f, cy + s * .38f, s * .08f, s * .08f, p)
+                c.drawRoundRect(cx + s * .18f, cy + s * .02f, cx + s * .4f, cy + s * .38f, s * .08f, s * .08f, p)
+            }
+            Kind.BELL, Kind.BELL_OFF -> {
+                p.style = Paint.Style.FILL
+                c.drawPath(Path().apply {
+                    moveTo(cx - s * .3f, cy + s * .2f)
+                    cubicTo(cx - s * .22f, cy + s * .08f, cx - s * .24f, cy - s * .04f, cx - s * .24f, cy - s * .1f)
+                    cubicTo(cx - s * .24f, cy - s * .3f, cx - s * .12f, cy - s * .38f, cx, cy - s * .38f)
+                    cubicTo(cx + s * .12f, cy - s * .38f, cx + s * .24f, cy - s * .3f, cx + s * .24f, cy - s * .1f)
+                    cubicTo(cx + s * .24f, cy - s * .04f, cx + s * .22f, cy + s * .08f, cx + s * .3f, cy + s * .2f)
+                    close()
+                }, p)
+                c.drawCircle(cx, cy + s * .3f, s * .08f, p)
+                if (kind == Kind.BELL_OFF) {
+                    // barre en travers, détourée par un trait noir
+                    p.style = Paint.Style.STROKE
+                    val col = p.color
+                    p.color = Color.BLACK; p.strokeWidth = s * .2f
+                    c.drawLine(cx - s * .38f, cy - s * .4f, cx + s * .38f, cy + s * .4f, p)
+                    p.color = col; p.strokeWidth = s * .09f
+                    c.drawLine(cx - s * .38f, cy - s * .4f, cx + s * .38f, cy + s * .4f, p)
+                }
+            }
+            Kind.VIBRATE -> {
+                // téléphone et ondes de chaque côté
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .09f
+                c.drawRoundRect(cx - s * .14f, cy - s * .32f, cx + s * .14f, cy + s * .32f, s * .06f, s * .06f, p)
+                c.drawLine(cx - s * .28f, cy - s * .14f, cx - s * .28f, cy + s * .14f, p)
+                c.drawLine(cx + s * .28f, cy - s * .14f, cx + s * .28f, cy + s * .14f, p)
+                c.drawLine(cx - s * .4f, cy - s * .06f, cx - s * .4f, cy + s * .06f, p)
+                c.drawLine(cx + s * .4f, cy - s * .06f, cx + s * .4f, cy + s * .06f, p)
+            }
+            Kind.REC -> {
+                p.style = Paint.Style.FILL
+                c.drawCircle(cx, cy, s * .24f, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .07f
+                c.drawCircle(cx, cy, s * .38f, p)
+            }
+            Kind.ANC, Kind.TRANSPARENCY, Kind.ADAPTIVE, Kind.NOISE_OFF -> {
+                // tête au centre, et ce qui l'entoure selon le mode
+                p.style = Paint.Style.FILL
+                c.drawCircle(cx, cy, s * .16f, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .08f
+                when (kind) {
+                    Kind.ANC -> { p.strokeWidth = s * .13f; c.drawCircle(cx, cy, s * .34f, p) }          // bouclier plein
+                    Kind.TRANSPARENCY -> {                                                              // ondes qui passent
+                        for (i in 0 until 8) {
+                            val a = Math.toRadians(i * 45.0)
+                            c.drawLine(cx + (s * .28f * cos(a)).toFloat(), cy + (s * .28f * sin(a)).toFloat(),
+                                cx + (s * .4f * cos(a)).toFloat(), cy + (s * .4f * sin(a)).toFloat(), p)
+                        }
+                    }
+                    Kind.ADAPTIVE -> {                                                                  // moitié pleine, moitié ondes
+                        p.strokeWidth = s * .13f
+                        c.drawArc(cx - s * .34f, cy - s * .34f, cx + s * .34f, cy + s * .34f, 90f, 180f, false, p)
+                        p.strokeWidth = s * .08f
+                        for (i in -1..1) {
+                            val a = Math.toRadians(i * 45.0)
+                            c.drawLine(cx + (s * .28f * cos(a)).toFloat(), cy + (s * .28f * sin(a)).toFloat(),
+                                cx + (s * .4f * cos(a)).toFloat(), cy + (s * .4f * sin(a)).toFloat(), p)
+                        }
+                    }
+                    else -> c.drawCircle(cx, cy, s * .34f, p)                                           // désactivé : simple contour
+                }
+            }
+            Kind.HEART, Kind.HEART_FILLED -> {
+                p.style = if (kind == Kind.HEART_FILLED) Paint.Style.FILL else Paint.Style.STROKE
+                p.strokeWidth = s * .09f
+                c.drawPath(Path().apply {
+                    moveTo(cx, cy + s * .32f)
+                    cubicTo(cx - s * .5f, cy - s * .02f, cx - s * .3f, cy - s * .44f, cx, cy - s * .18f)
+                    cubicTo(cx + s * .3f, cy - s * .44f, cx + s * .5f, cy - s * .02f, cx, cy + s * .32f)
+                    close()
+                }, p)
+            }
+            Kind.SPEAKER -> {
+                // haut-parleur et deux ondes (sortie audio)
+                p.style = Paint.Style.FILL
+                c.drawPath(Path().apply {
+                    moveTo(cx - s * .36f, cy - s * .1f); lineTo(cx - s * .2f, cy - s * .1f); lineTo(cx, cy - s * .3f)
+                    lineTo(cx, cy + s * .3f); lineTo(cx - s * .2f, cy + s * .1f); lineTo(cx - s * .36f, cy + s * .1f); close()
+                }, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .08f
+                c.drawArc(cx - s * .1f, cy - s * .16f, cx + s * .22f, cy + s * .16f, -50f, 100f, false, p)
+                c.drawArc(cx - s * .16f, cy - s * .3f, cx + s * .38f, cy + s * .3f, -50f, 100f, false, p)
+            }
+            Kind.ARROW -> {
+                // flèche de direction (tout droit)
+                p.style = Paint.Style.FILL
+                c.drawPath(Path().apply {
+                    moveTo(cx, cy - s * .4f)
+                    lineTo(cx + s * .3f, cy - s * .06f)
+                    lineTo(cx + s * .1f, cy - s * .06f)
+                    lineTo(cx + s * .1f, cy + s * .38f)
+                    lineTo(cx - s * .1f, cy + s * .38f)
+                    lineTo(cx - s * .1f, cy - s * .06f)
+                    lineTo(cx - s * .3f, cy - s * .06f)
+                    close()
+                }, p)
             }
         }
     }
@@ -1115,5 +1261,37 @@ class TorchView(ctx: Context, private val on: Boolean) : View(ctx) {
         p.color = Color.BLACK
         c.drawCircle(cx, cy + s * .14f, s * .035f, p)
         c.restore()
+    }
+}
+
+
+/** Anneau de batterie (fenêtre du boîtier des AirPods) : vert en charge, rouge sous 20 %. */
+class BatteryRing(ctx: Context, private val level: Int, private val charging: Boolean) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) }
+    private var shown = 0f
+
+    init {
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 700; startDelay = 120; interpolator = Spring(7.0, 0.85)
+            addUpdateListener { shown = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val s = min(width, height).toFloat()
+        val sw = s * .09f
+        val r = s / 2f - sw
+        val cx = width / 2f; val cy = height / 2f
+        p.strokeWidth = sw
+        p.color = 0x33FFFFFF
+        c.drawCircle(cx, cy, r, p)
+        if (level >= 0) {
+            p.color = when { charging -> Palette.GREEN; level <= 20 -> Palette.RED; else -> Palette.WHITE }
+            c.drawArc(cx - r, cy - r, cx + r, cy + r, -90f, 360f * level / 100f * shown.coerceAtMost(1.05f), false, p)
+        }
+        t.textSize = s * .24f
+        c.drawText(if (level >= 0) "$level" else "—", cx, cy + t.textSize * .36f, t)
     }
 }

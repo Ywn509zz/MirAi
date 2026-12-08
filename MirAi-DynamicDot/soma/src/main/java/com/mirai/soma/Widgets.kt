@@ -42,6 +42,8 @@ fun logo(c: Context, size: Float) = ImageView(c).apply {
  */
 class Composer(c: Context, compact: Boolean, private val onSend: (String) -> Unit) : LinearLayout(c) {
     val field = EditText(c)
+    /** Appelé à chaque lettre tapée (le fond de Sōma réagit). */
+    var onTyping: ((String) -> Unit)? = null
     private val send = TextView(c)
 
     init {
@@ -65,7 +67,7 @@ class Composer(c: Context, compact: Boolean, private val onSend: (String) -> Uni
             setPadding(Theme.dpi(c, 8f), Theme.dpi(c, 6f), Theme.dpi(c, 8f), Theme.dpi(c, 6f))
             setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEND) { submit(); true } else false }
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { send.alpha = if (s.isNullOrBlank()) 0.55f else 1f }
+                override fun afterTextChanged(s: Editable?) { send.alpha = if (s.isNullOrBlank()) 0.55f else 1f; onTyping?.invoke(s?.toString().orEmpty()) }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
             })

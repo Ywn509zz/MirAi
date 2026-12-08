@@ -67,6 +67,8 @@ class MainActivity : Activity() {
             val s = GlassSettings.load(this).copy(panels = on); GlassSettings.save(this, s); glass = s
         }, lp(top = 10))
 
+        airPodsSection(col)
+
         appAnimSection(col)
 
         glassSection(col)
@@ -94,8 +96,11 @@ class MainActivity : Activity() {
     private val glassControls = ArrayList<View>()
 
     /** Enregistre peu après le dernier changement : le Dot se met à jour en direct. */
+    private var preview: com.mirai.dynamicdot.glass.GlassPreview? = null
+
     private fun update(s: GlassSettings) {
         glass = s
+        preview?.settings = s
         glassControls.forEach { it.alpha = if (s.enabled) 1f else 0.4f; it.isEnabled = s.enabled }
         saver.removeCallbacks(saveNow)
         saver.postDelayed(saveNow, 120)
@@ -103,19 +108,21 @@ class MainActivity : Activity() {
 
     private fun glassSection(col: LinearLayout) {
         glass = GlassSettings.load(this)
-        col.addView(text("Verre liquide", 20f, Palette.WHITE, bold = true), lp(top = 36))
+        col.addView(text("Liquid Drop", 20f, Palette.WHITE, bold = true), lp(top = 36))
         col.addView(text(
             "Le volet de notifications, les bannières, les réglages rapides, le volume et le menu " +
-                "marche/arrêt deviennent des lentilles de verre qui déforment ce qu'il y a derrière. " +
-                "Le Dynamic Dot reste noir. Les réglages s'appliquent tout de suite : ouvre le volet pour voir.",
+                "marche/arrêt deviennent des gouttes de verre qui déforment ce qu'il y a derrière. " +
+                "Chaque réglage s'applique tout de suite, ici et dans l'interface. Fais glisser la goutte pour l'essayer.",
             14f, Palette.MUTED
         ), lp(top = 6))
+        preview = com.mirai.dynamicdot.glass.GlassPreview(this).also { it.settings = glass }
+        col.addView(preview, LinearLayout.LayoutParams(-1, dp(190)).apply { topMargin = dp(14) })
 
-        col.addView(switchRow("Activer le verre liquide", glass.enabled) { update(glass.copy(enabled = it)) }, lp(top = 14))
+        col.addView(switchRow("Activer le Liquid Drop", glass.enabled) { update(glass.copy(enabled = it)) }, lp(top = 14))
 
         val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         group.addView(slider("Transparence", glass.transparency, 100, "%") { update(glass.copy(transparency = it)) })
-        group.addView(slider("Flou", glass.blur, 30, "") { update(glass.copy(blur = it)) }, lp(top = 4))
+        group.addView(slider("Flou", glass.blur, 40, "") { update(glass.copy(blur = it)) }, lp(top = 4))
         group.addView(slider("Déformation des bords", glass.refraction, 100, "%") { update(glass.copy(refraction = it)) }, lp(top = 4))
         group.addView(slider("Couleurs sur les bords", glass.dispersion, 100, "%") { update(glass.copy(dispersion = it)) }, lp(top = 4))
         group.addView(slider("Reflet", glass.highlight, 100, "%") { update(glass.copy(highlight = it)) }, lp(top = 4))
@@ -137,9 +144,97 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        AirPods.listeners -= podsListener
         // Ne pas perdre un réglage modifié juste avant de quitter
         if (saver.hasCallbacks(saveNow)) { saver.removeCallbacks(saveNow); saveNow.run() }
         super.onPause()
+    }
+
+    // ---------------------------------------------------------------- AirPods
+
+    private var podsView: ((AirPods.State) -> Unit)? = null
+
+    private fun airPodsSection(col: LinearLayout) {
+        col.addView(text("AirPods", 20f, Palette.WHITE, bold = true), lp(top = 36))
+        val status = text("", 14f, Palette.MUTED)
+        col.addView(status, lp(top = 6))
+
+        val modes = listOf(2 to "Réduction du bruit", 3 to "Transparence", 4 to "Adaptatif", 1 to "Désactivé")
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val chips = HashMap<Int, TextView>()
+        for (row in modes.chunked(2)) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.forEachIndexed { i, (m, label) ->
+                val chip = button(label, primary = false) { AirPods.setMode(this, m) }
+                chips[m] = chip
+                line.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i == 1) leftMargin = dp(10) })
+            }
+            grid.addView(line, lp(top = 10))
+        }
+        col.addView(grid, lp(top = 4))
+
+        val spatial = switchRow("Audio spatial", AirPods.load(this).spatial,
+            "Son en 3D (Dolby) sur les AirPods, sans suivi de la tête.") { on ->
+            AirPods.save(this, AirPods.load(this).copy(spatial = on))
+            AirPods.command(this, "airpods_spatial") { putExtra("on", on) }
+        }
+        col.addView(spatial, lp(top = 10))
+        val g = GlassSettings.load(this)
+        col.addView(switchRow("Fenêtre à l'ouverture du boîtier", g.podsPopup,
+            "Batterie des écouteurs et du boîtier dans le Dot, comme sur iPhone.") { on ->
+            update(GlassSettings.load(this).copy(podsPopup = on))
+        })
+        col.addView(switchRow("Pause en retirant un écouteur", g.podsEarPause) { on ->
+            update(GlassSettings.load(this).copy(podsEarPause = on))
+        })
+        if (!CaseBeacon.allowed(this)) {
+            col.addView(button("Autoriser la détection du boîtier") {
+                requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_SCAN), 41)
+            }, lp(top = 10))
+            col.addView(text("« Appareils à proximité » : pour voir le boîtier s'ouvrir, même localisation coupée. " +
+                "MirAi ne localise jamais le téléphone.", 13f, Palette.MUTED), lp(top = 6))
+        }
+        col.addView(button("Afficher dans le Dot", primary = false) { control("airpods") }, lp(top = 10))
+        col.addView(text("Dans le Dot : appui long sur le Dot quand les AirPods sont connectés. " +
+            "Centre de contrôle One UI : touche du crayon, puis faire glisser le bouton « AirPods ».", 13f, Palette.MUTED), lp(top = 10))
+
+        podsView = { s ->
+            status.text = if (!s.up) "Non connectés. Ouvre le boîtier près du téléphone."
+            else buildString {
+                append(s.name)
+                val parts = listOfNotNull(
+                    s.left.takeIf { it >= 0 }?.let { "G $it %" }, s.right.takeIf { it >= 0 }?.let { "D $it %" },
+                    s.case.takeIf { it >= 0 }?.let { "boîtier $it %" })
+                if (parts.isNotEmpty()) append(" · ").append(parts.joinToString(" · "))
+            }
+            for ((m, chip) in chips) {
+                val on = s.up && s.mode == m
+                chip.alpha = if (s.up) 1f else 0.4f
+                chip.setTextColor(if (on) 0xFF080A3D.toInt() else Palette.WHITE)
+                (chip.background as? GradientDrawable)?.apply {
+                    if (on) { setColor(Palette.WHITE); setStroke(0, 0) } else { setColor(0x00000000); setStroke(dp(1), 0x55DCE4FF) }
+                }
+            }
+            ((spatial.getChildAt(1)) as? Switch)?.let { if (it.isChecked != s.spatial) it.isChecked = s.spatial }
+        }
+        podsView?.invoke(AirPods.load(this))
+    }
+
+    private val podsListener: (AirPods.State) -> Unit = { s -> runOnUiThread { podsView?.invoke(s) } }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code == 41 && res.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            CaseBeacon.set(this, true)
+            recreate()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AirPods.listeners += podsListener
+        podsView?.invoke(AirPods.load(this))
+        AirPods.command(this, "airpods_state")
     }
 
     // ---------------------------------------------------------------- animations des apps

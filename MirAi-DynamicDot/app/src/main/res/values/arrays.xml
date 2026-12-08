@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Portée proposée par défaut dans LSPosed : interface système + launchers -->
+    <!-- Portée proposée par défaut dans LSPosed : interface système, launchers, Paramètres (entrée MirAi) -->
     <string-array name="xposed_scope">
         <item>com.android.systemui</item>
         <item>com.android.launcher3</item>
         <item>com.sec.android.app.launcher</item>
         <item>com.google.android.apps.nexuslauncher</item>
+        <item>com.android.settings</item>
+        <item>com.android.bluetooth</item>
         <item>com.mirai.dynamicdot</item>
     </string-array>
 </resources>

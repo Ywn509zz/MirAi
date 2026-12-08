@@ -38,6 +38,9 @@ data class GlassSettings(
     val appAnimSpeed: Int = 100,
     /** Rebond de la fermeture, 0 à 100. */
     val appAnimBounce: Int = 70,
+    /** AirPods : fenêtre à l'ouverture du boîtier, pause quand on retire un écouteur. */
+    val podsPopup: Boolean = true,
+    val podsEarPause: Boolean = true,
 ) {
     fun toMap(): Map<String, String> = mapOf(
         K_ENABLED to enabled.toString(),
@@ -55,6 +58,8 @@ data class GlassSettings(
         K_APPANIM to appAnim.toString(),
         K_APPSPEED to appAnimSpeed.toString(),
         K_APPBOUNCE to appAnimBounce.toString(),
+        K_PODS_POPUP to podsPopup.toString(),
+        K_PODS_EAR to podsEarPause.toString(),
     )
 
     companion object {
@@ -76,6 +81,8 @@ data class GlassSettings(
         const val K_APPANIM = "app_anim"
         const val K_APPSPEED = "app_anim_speed"
         const val K_APPBOUNCE = "app_anim_bounce"
+        const val K_PODS_POPUP = "pods_popup"
+        const val K_PODS_EAR = "pods_ear_pause"
 
         private const val PREFS = "glass"
 
@@ -86,7 +93,7 @@ data class GlassSettings(
             return GlassSettings(
                 enabled = bool(K_ENABLED, d.enabled),
                 transparency = int(K_TRANSPARENCY, d.transparency).coerceIn(0, 100),
-                blur = int(K_BLUR, d.blur).coerceIn(0, 30),
+                blur = int(K_BLUR, d.blur).coerceIn(0, 40),
                 refraction = int(K_REFRACTION, d.refraction).coerceIn(0, 100),
                 dispersion = int(K_DISPERSION, d.dispersion).coerceIn(0, 100),
                 highlight = int(K_HIGHLIGHT, d.highlight).coerceIn(0, 100),
@@ -99,6 +106,8 @@ data class GlassSettings(
                 appAnim = bool(K_APPANIM, d.appAnim),
                 appAnimSpeed = int(K_APPSPEED, d.appAnimSpeed).coerceIn(50, 200),
                 appAnimBounce = int(K_APPBOUNCE, d.appAnimBounce).coerceIn(0, 100),
+                podsPopup = bool(K_PODS_POPUP, d.podsPopup),
+                podsEarPause = bool(K_PODS_EAR, d.podsEarPause),
             )
         }
 

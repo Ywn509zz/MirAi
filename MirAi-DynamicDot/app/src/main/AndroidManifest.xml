@@ -17,6 +17,9 @@
     <!-- Bureau Station : passer devant les fenêtres quand le menu d'apps s'ouvre (comme le Launchpad) -->
     <uses-permission android:name="android.permission.REORDER_TASKS" />
 
+    <!-- Fenêtre du boîtier des AirPods : chercher sa balise, sans jamais localiser le téléphone -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+
     <!-- Menu d'apps du bureau Station : lister les apps lançables -->
     <queries>
         <intent>
@@ -42,6 +45,23 @@
             </intent-filter>
         </activity>
 
+        <!-- Entrée « MirAi » sur la page d'accueil des Paramètres One UI (accroche dans Paramètres : SettingsHooks) -->
+        <activity-alias
+            android:name=".app.SettingsEntry"
+            android:targetActivity=".app.MainActivity"
+            android:exported="true"
+            android:label="MirAi"
+            android:icon="@drawable/ic_settings_mirai">
+            <intent-filter>
+                <action android:name="com.android.settings.action.EXTRA_SETTINGS" />
+            </intent-filter>
+            <meta-data android:name="com.android.settings.category" android:value="com.android.settings.category.ia.homepage" />
+            <meta-data android:name="com.android.settings.title" android:value="MirAi" />
+            <meta-data android:name="com.android.settings.summary" android:value="Dynamic Dot, Liquid Drop, animations" />
+            <meta-data android:name="com.android.settings.icon" android:resource="@drawable/ic_settings_mirai" />
+            <meta-data android:name="com.android.settings.order" android:value="100" />
+        </activity-alias>
+
         <activity
             android:name=".app.FakeCallActivity"
             android:exported="false"
@@ -62,6 +82,34 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|keyboard|keyboardHidden|navigation|uiMode" />
 
         <receiver android:name=".app.TestActionReceiver" android:exported="false" />
+
+        <!-- AirPods : état envoyé par l'interface système (module) -->
+        <receiver android:name=".app.AirPodsStateReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.mirai.dynamicdot.action.AIRPODS_STATE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Balise du boîtier : l'interface système demande le scan, le système renvoie les balises -->
+        <receiver android:name=".app.CaseScanReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.mirai.dynamicdot.action.CASE_SCAN" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".app.CaseResultReceiver" android:exported="false" />
+
+        <!-- Bouton AirPods du centre de contrôle (modes d'écoute) -->
+        <service
+            android:name=".app.AirPodsTile"
+            android:exported="true"
+            android:icon="@drawable/ic_airpods"
+            android:label="AirPods"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
+        </service>
         <!-- Seul SystemUI est accepté (vérifié à chaque message) -->
         <service android:name=".app.AudioLevelService" android:exported="true" />
 

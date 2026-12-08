@@ -65,7 +65,7 @@ object SystemGlassHooks {
         })
     }
 
-    /** One UI floute très fort derrière ses volets (capture figée) : on met notre flou, plus doux et en direct. */
+    /** One UI floute derrière ses volets : on garde ce flou natif, et le verre des cartes s'en sert comme fond. */
     private fun oneUiBlur(cl: ClassLoader) {
         // le conteneur est repéré pendant le parcours du volet (oneUiQs) et marqué BLUR_TAG ; drawBackground fait le reste
         XposedHelpers.findClass("$P.statusbar.phone.CapturedBlurContainer", cl)
@@ -103,7 +103,9 @@ object SystemGlassHooks {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val v = param.thisObject as View
                 if (v.getTag(BLUR_TAG) == true && SystemGlass.settings.enabled) {
-                    ScrimBlur.draw(param.args[0] as Canvas, v, 1f); param.result = null; return
+                    // One UI dessine son propre flou (natif) : on le garde, et les cartes en verre réutilisent cette image
+                    ScrimBlur.adoptNative(v)
+                    return
                 }
                 if (v.getTag(SystemGlass.TAG_KEY) == null) return
                 val sc = SystemGlass.beforeBackground(v, param.args[0] as Canvas)

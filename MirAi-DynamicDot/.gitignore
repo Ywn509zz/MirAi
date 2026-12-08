@@ -6,3 +6,6 @@ local.properties
 *.iml
 .DS_Store
 install/
+
+# Compilation native (CMake)
+.cxx/

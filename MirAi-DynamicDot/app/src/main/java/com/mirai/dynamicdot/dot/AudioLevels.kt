@@ -42,10 +42,13 @@ object AudioLevels {
         if (!localFailed) try {
             val v = Visualizer(0)
             v.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(512)
+            // « tel que joué » : le mode normalisé (par défaut) remet chaque capture au même niveau
+            // et écrase les temps forts — les barres restaient figées
+            try { v.scalingMode = Visualizer.SCALING_MODE_AS_PLAYED } catch (_: Throwable) {}
             v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(vz: Visualizer?, w: ByteArray?, rate: Int) {}
                 override fun onFftDataCapture(vz: Visualizer?, fft: ByteArray?, rate: Int) {
-                    val (b, loud) = bandsCalc.compute(fft ?: return); push(b, loud)
+                    val (b, loud) = bandsCalc.compute(fft ?: return, rate); push(b, loud)
                 }
             }, Visualizer.getMaxCaptureRate(), false, true)
             v.enabled = true

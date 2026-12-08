@@ -73,7 +73,14 @@ class MainActivity : Activity() {
         middle.addView(empty, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         column.addView(middle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        column.addView(Composer(this, compact = false) { ask(it) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        column.addView(Composer(this, compact = false) { ask(it) }.apply {
+            onTyping = { t ->
+                if (writer == null) {
+                    this@MainActivity.background.state = if (t.isBlank()) SomaBackground.State.IDLE else SomaBackground.State.TYPING
+                    if (t.isNotBlank()) this@MainActivity.background.poke(0.07f)
+                }
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(14f), 0, dp(14f), 0)
         })
         status = Theme.label(this, "Sōma est prête · sur l'appareil, sans internet", 12.5f, Theme.MUTED).apply {
@@ -106,6 +113,15 @@ class MainActivity : Activity() {
 
         intent.getStringExtra("conversation")?.let { id -> store.all().find { it.id == id }?.let { open(it) } }
         render()
+        // Test depuis adb (builds de débogage seulement) : am start -n com.mirai.soma/.MainActivity --es ask "…"
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+            intent.getStringExtra("ask")?.let { q -> root.post { ask(q) } }
+    }
+
+    override fun onNewIntent(i: android.content.Intent) {
+        super.onNewIntent(i)
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+            i.getStringExtra("ask")?.let { q -> root.post { ask(q) } }
     }
 
     override fun onResume() {
@@ -209,10 +225,43 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    /** Dernière bulle (réponse en cours d'écriture) mise à jour sans tout redessiner. */
+    private fun updateLast(t: CharSequence) {
+        val wrap = messages.getChildAt(messages.childCount - 1) as? FrameLayout ?: return
+        val tv = wrap.getChildAt(0) as? TextView ?: return
+        val lines = tv.lineCount
+        tv.text = t
+        // suivre le texte sans voler le focus du champ de saisie
+        if (tv.lineCount != lines) scroll.post { scroll.smoothScrollTo(0, messages.height) }
+    }
+
+    private var writer: Typewriter? = null
+
     private fun ask(q: String) {
         val wasEmpty = conversation.messages.isEmpty()
         conversation.messages.add(Message(true, q))
-        conversation.messages.add(Message(false, Brain.reply(q)))
+        val conv = conversation
+        conv.messages.add(Message(false, "…"))
+        val at = conv.messages.size - 1
+        writer?.cancel()
+        val tw = Typewriter(Theme.TEXT, onText = { t -> if (conv === conversation) updateLast(t) }) {
+            writer = null
+            background.state = SomaBackground.State.IDLE
+        }
+        tw.onWriting = { background.state = SomaBackground.State.ANSWERING }
+        tw.onWord = { background.poke(0.05f) }
+        writer = tw
+        background.state = SomaBackground.State.THINKING
+        tw.start()
+        Llm.ask(this, conv, q, onPartial = { t ->
+            if (at < conv.messages.size) conv.messages[at] = Message(false, t)
+            tw.update(t)
+        }) { r ->
+            if (at < conv.messages.size) conv.messages[at] = Message(false, r)
+            conv.updated = System.currentTimeMillis()
+            store.save(conv)
+            tw.finish(r)
+        }
         if (wasEmpty) conversation.title = q.take(40)
         conversation.updated = System.currentTimeMillis()
         store.save(conversation)
@@ -313,6 +362,7 @@ class MainActivity : Activity() {
     /** Éco : fond plus sombre, lueur et animations allégées (batterie). */
     private fun applyEco() {
         background.dim = if (store.ecoMode) 0.45f else 1f
+        background.still = store.ecoMode
     }
 
     private fun refreshRecents() {

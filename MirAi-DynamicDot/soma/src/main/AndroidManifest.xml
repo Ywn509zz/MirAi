@@ -1,6 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Afficher les réponses dans le Dynamic Dot (module MirAi, même signature) -->
+    <uses-permission android:name="com.mirai.dynamicdot.permission.CONTROL" />
+
+    <!-- Actions de Sōma : lampe, minuteur et réveil, volume, état du Bluetooth et du Wi‑Fi -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <!-- « Ouvre Spotify » : voir les apps du launcher -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:label="Sōma"
         android:icon="@mipmap/ic_soma"
@@ -15,6 +34,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Demandes d'autorisation (invisible) : « Appareils à proximité », puis « Activer le Bluetooth ? » -->
+        <activity android:name=".PermissionActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:noHistory="false" />
 
         <!-- Assistant du téléphone : appui long sur le bouton latéral -->
         <service

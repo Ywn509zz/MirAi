@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icône de l'entrée MirAi dans les Paramètres : rond violet, Dynamic Dot blanc -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF8E6BFF" android:pathData="M12,0a12,12 0 1,0 0.01,0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8.4,9.6h7.2a2.4,2.4 0 0,1 0,4.8h-7.2a2.4,2.4 0 0,1 0,-4.8z" />
+</vector>

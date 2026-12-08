@@ -82,7 +82,9 @@ class BackdropGrabber(
                     lastLog = t0; frames = 0; spent = 0
                 }
             }
-            if (running && supported) worker.postDelayed(this, frameMs)
+            // cadence fixe : on retire le temps déjà passé à capturer
+            val spentNow = android.os.SystemClock.uptimeMillis() - t0
+            if (running && supported) worker.postDelayed(this, (frameMs - spentNow).coerceAtLeast(2L))
         }
     }
 

@@ -43,10 +43,13 @@ class AudioLevelService : Service() {
         try {
             viz = Visualizer(0).apply {
                 captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(512)
+            // « tel que joué » : le mode normalisé (par défaut) remet chaque capture au même niveau
+            // et écrase les temps forts — les barres restaient figées
+            try { scalingMode = Visualizer.SCALING_MODE_AS_PLAYED } catch (_: Throwable) {}
                 setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(v: Visualizer?, w: ByteArray?, r: Int) {}
                     override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, r: Int) {
-                        val (b, loud) = bands.compute(fft ?: return)
+                        val (b, loud) = bands.compute(fft ?: return, r)
                         val it = clients.iterator()
                         while (it.hasNext()) {
                             val m = Message.obtain(null, LEVELS).apply { data = Bundle().apply { putFloatArray("b", b); putBoolean("loud", loud) } }

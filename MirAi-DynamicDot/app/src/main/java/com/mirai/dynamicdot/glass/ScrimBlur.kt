@@ -10,15 +10,14 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import java.lang.ref.WeakReference
-import java.util.concurrent.Executors
 
 /**
- * Fond flouté des volets LineageOS (à la place du voile noir/blanc). Capture minuscule de ce qu'il y a
- * sous le volet, floutée une fois par capture (Frost), puis simplement étirée : rien de lourd par image.
+ * Fond flouté des volets (à la place du voile noir/blanc). Capture minuscule de ce qu'il y a sous le volet,
+ * gardée sur le GPU (image matérielle, jamais relue par le processeur), étirée puis floutée par le GPU
+ * (RenderEffect) : aucun aller-retour GPU → processeur → GPU à chaque image.
  */
 object ScrimBlur {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
     private var view = WeakReference<View>(null)
     @Volatile private var bitmap: Bitmap? = null
     private val shot = Rect()
@@ -30,12 +29,13 @@ object ScrimBlur {
     private val loc = IntArray(2)
     private val dst = RectF()
 
-    private val grabber = BackdropGrabber(scale = 0.08f, frameMs = 70L) { bmp, r ->
-        worker.execute {
-            val soft = try { com.mirai.dynamicdot.panels.Frost.blur(bmp, 4, 3) } catch (t: Throwable) { null }
-            main.post { if (soft != null) { bitmap = soft; shot.set(r); view.get()?.invalidate() } }
-        }
+    // 30 captures/s, livrées telles quelles (texture GPU) : le flou se fait au dessin, sur le GPU
+    private val grabber = BackdropGrabber(scale = 0.08f, frameMs = 33L) { bmp, r ->
+        bitmap = bmp; shot.set(r); view.get()?.invalidate()
+        SystemGlass.onScrim(bmp, Rect(r))
     }
+    private val node = android.graphics.RenderNode("MiraiScrim")
+    private var nodeBlur = -1f
 
     private val watchdog = object : Runnable {
         override fun run() {
@@ -51,8 +51,32 @@ object ScrimBlur {
     fun moving() = SystemClock.uptimeMillis() - lastMove < 250
     private val settle = Runnable { SystemGlass.refreshLight() }
 
+    // Flou natif de One UI (image déjà floutée par le système) : aucune capture ni calcul de notre côté
+    @Volatile private var native: Bitmap? = null
+    private val nativeShot = Rect()
+    private var nativeAt = 0L
+    private var nativeLogged: String? = null
+
+    /** Le fond vient du flou natif de One UI (déjà flouté par le système). */
+    fun isNative(): Boolean = native?.let { !it.isRecycled && SystemClock.uptimeMillis() - nativeAt < 500 } == true
+
+    fun adoptNative(v: View) {
+        val d = v.background
+        val bmp = (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?: (d as? android.graphics.drawable.LayerDrawable)?.let { l -> (0 until l.numberOfLayers).firstNotNullOfOrNull { (l.getDrawable(it) as? android.graphics.drawable.BitmapDrawable)?.bitmap } }
+        val kind = d?.javaClass?.name ?: "aucun"
+        if (nativeLogged != kind) { nativeLogged = kind; com.mirai.dynamicdot.dot.log("verre : fond du volet One UI = $kind (image ${bmp?.width}x${bmp?.height})") }
+        if (bmp == null || bmp.isRecycled) return
+        native = bmp
+        v.getLocationOnScreen(loc)
+        nativeShot.set(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+        nativeAt = SystemClock.uptimeMillis()
+        lastDraw = nativeAt
+    }
+
     /** Fond déjà flouté (et sa zone à l'écran) si le volet est ouvert : le verre des cartes s'en sert. */
     fun current(): Pair<Bitmap, Rect>? {
+        native?.let { n -> if (!n.isRecycled && SystemClock.uptimeMillis() - nativeAt < 500) return n to nativeShot }
         val b = bitmap ?: return null
         if (SystemClock.uptimeMillis() - lastDraw > 500) return null
         return b to shot
@@ -73,7 +97,15 @@ object ScrimBlur {
         dst.set((shot.left - loc[0]).toFloat(), (shot.top - loc[1]).toFloat(), (shot.right - loc[0]).toFloat(), (shot.bottom - loc[1]).toFloat())
         val a = (alpha * 255).toInt().coerceIn(0, 255)
         paint.alpha = a
-        c.drawBitmap(bmp, null, dst, paint)
+        if (c.isHardwareAccelerated) {
+            // flou GPU franc sur l'image étirée (comme l'ancien flou logiciel : ~12 pixels de la capture)
+            val radius = (dst.width() / bmp.width * 6f).coerceIn(40f, 160f)
+            if (radius != nodeBlur) { nodeBlur = radius; node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)) }
+            node.setPosition(0, 0, v.width, v.height)
+            val rc = node.beginRecording(v.width, v.height)
+            try { rc.drawBitmap(bmp, null, dst, paint) } finally { node.endRecording() }
+            c.drawRenderNode(node)
+        } else c.drawBitmap(bmp, null, dst, paint)
         dim.alpha = (0x38 * alpha).toInt()
         c.drawRect(0f, 0f, v.width.toFloat(), v.height.toFloat(), dim)
     }

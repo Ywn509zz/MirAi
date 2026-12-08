@@ -184,12 +184,19 @@ class DotController(val app: Application) {
     private var timer: TimerInfo? = null
     private var alert: AlertInfo? = null
     private var charge: ChargeInfo? = null
+    private var flash: FlashInfo? = null
+    /** Réponse de Sōma en cours d'écriture (done = terminée) et l'ouverture de sa conversation. */
+    private data class SomaReply(val text: String, val done: Boolean, val open: PendingIntent?)
+    private var somaReply: SomaReply? = null
+    private var somaText: TextView? = null
+    private var nav: NavInfo? = null
+    private var rec: RecInfo? = null
     private var alarm: AlarmInfo? = null
     private var userExpanded = false
     private val seen = HashMap<String, String>()
 
     // Animations reprises des vidéos MirAi
-    private enum class Act { CALL, TIMER, MEDIA }
+    private enum class Act { CALL, NAV, REC, TIMER, MEDIA }
     private var focus: Act? = null          // activité choisie en touchant la bulle
     private var currentSec: Act? = null
     private var secEq: EqView? = null
@@ -212,7 +219,7 @@ class DotController(val app: Application) {
         // l'écran verrouillé cache aussi la barre d'état : le Dot y reste (cadenas, Face ID)
         // caméra avant utilisée : One UI noircit le tour de la caméra, le Dot reste par-dessus (avec le point vert)
         // l'accueil One UI cache la barre d'état en paysage : ce n'est pas du plein écran, le Dot reste
-        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.TORCH && mode != Mode.ALARM && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
+        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.TORCH && mode != Mode.FLASH && mode != Mode.ALARM && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
         pill.animate().cancel()
         pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
         lp.flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -316,6 +323,9 @@ class DotController(val app: Application) {
         watchScreen()
         watchBattery()
         watchTorch()
+        watchRinger()
+        watchHeadphones()
+        main.postDelayed({ if (screenOn) caseScan(true) }, 3000)
         watchControl()
     }
 
@@ -486,6 +496,25 @@ class DotController(val app: Application) {
                         "low" -> ChargeInfo.Kind.LOW
                         else -> ChargeInfo.Kind.PLUGGED
                     }, i.getIntExtra("level", lastLevel.takeIf { it >= 0 } ?: 50))
+                    "airpods" -> if (podsUp) { podsOpen = true; bumpPods(); render() } else log("AirPods : canal de contrôle non connecté")
+                    "airpods_mode" -> { val m = i.getIntExtra("mode", 2); withPods { it.setMode(m) }; lastPodsMode = m; main.postDelayed({ pushPodsState(); if (mode == Mode.EXP_PODS) render() }, 300) }
+                    "airpods_spatial" -> { setSpatial(i.getBooleanExtra("on", true)); pushPodsState(); if (mode == Mode.EXP_PODS) render() }
+                    "airpods_state" -> pushPodsState()
+                    "airpods_case" -> showCase(CaseInfo(80, 75, 60, false, false, true, connected = podsUp))
+                    "airpods_beacon" -> i.getByteArrayExtra("d")?.let { onBeacon(it, i.getIntExtra("rssi", -100)) }
+                    "headphones" -> showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, i.getStringExtra("name") ?: "Écouteurs", i.getIntExtra("level", -1)), 2600)
+                    "nav" -> {
+                        nav = if (i.getBooleanExtra("on", true)) NavInfo("test-nav", i.getStringExtra("dist") ?: "200 m", i.getStringExtra("text") ?: "Tourner à droite", null, null) else null
+                        render()
+                    }
+                    "rec" -> {
+                        rec = if (i.getBooleanExtra("on", true)) RecInfo("test-rec", System.currentTimeMillis(), null, null) else null
+                        render()
+                    }
+                    "soma_reply" -> onSomaReply(
+                        i.getStringExtra("text").orEmpty(), i.getBooleanExtra("done", false),
+                        i.getParcelableExtra("open", PendingIntent::class.java), i.getBooleanExtra("clear", false),
+                    )
                     "dump_ui" -> com.mirai.dynamicdot.glass.SystemGlassHooks.dumpAll()
                     "open_notifications" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS)
                     "open_controls" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.CONTROLS)
@@ -568,10 +597,11 @@ class DotController(val app: Application) {
                         if (facePending) { main.removeCallbacks(pendingFace); main.postDelayed(pendingFace, 250) }
                         aodLock(false)
                         setLocked(km.isKeyguardLocked)
+                        caseScan(true)
                         // L'animation de visage ne joue que quand le système cherche vraiment un visage (onFaceAuth)
                     }
                     android.content.Intent.ACTION_SCREEN_OFF -> {
-                        screenOn = false; rimSampler.stop(); setAuth(null); soma.hide(); panels.close(immediate = true)
+                        screenOn = false; rimSampler.stop(); setAuth(null); soma.hide(); panels.close(immediate = true); caseScan(false)
                         lockOpened = false; faceShownAt = 0
                         main.removeCallbacks(pendingFace); facePending = false
                         main.postDelayed({ aodLock(true) }, 900)
@@ -800,6 +830,8 @@ class DotController(val app: Application) {
         seen.remove(k)
         if (call?.key == k) call = null
         if (timer?.key == k) timer = null
+        if (nav?.key == k) nav = null
+        if (rec?.key == k) rec = null
         if (alarm?.key == k) alarm = null
         if (alert?.key == k) alert = null
         if (mediaKey == k) clearMedia()
@@ -823,6 +855,8 @@ class DotController(val app: Application) {
             token != null -> onMedia(sbn, token)
             isCall -> onCall(sbn, title)
             DotPolicy.isRinging(sbn) -> onAlarm(sbn, title, text)
+            ongoing && isNav(sbn) -> onNav(sbn, title, text)
+            ongoing && isRec(sbn, title, text) -> onRec(sbn)
             ongoing && ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) -> onTimer(sbn, title)
             initial -> seen[sbn.key] = title + "\u0000" + text
             else -> maybeAlert(sbn, map, title, text)
@@ -863,6 +897,8 @@ class DotController(val app: Application) {
         val state = c.playbackState?.state
         val playing = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
         if (!playing && media?.playing != false) pausedAt = SystemClock.uptimeMillis()
+        // lecture lancée ici alors que les AirPods sont sur l'iPhone : on les reprend (passage automatique)
+        if (playing && media?.playing == false && podsUp && !pausedByEar) pods?.takeOver()
         val st = c.playbackState
         media = MediaInfo(
             title, artist, art, playing,
@@ -928,6 +964,40 @@ class DotController(val app: Application) {
                 t to pi
             },
         )
+    }
+
+    private fun isNav(sbn: StatusBarNotification): Boolean =
+        sbn.packageName in NAV_APPS && (sbn.notification.category == Notification.CATEGORY_NAVIGATION || sbn.packageName == "com.waze" ||
+            sbn.notification.channelId?.contains("nav", ignoreCase = true) == true)
+
+    private fun isRec(sbn: StatusBarNotification, title: String, text: String): Boolean {
+        val pkg = sbn.packageName
+        val ch = sbn.notification.channelId.orEmpty()
+        val words = "$title $text"
+        val recorder = pkg.contains("smartcapture") || pkg.contains("screenrecord") || pkg == "com.android.systemui"
+        return recorder && (ch.contains("record", true) || words.contains("enregistr", true) || words.contains("record", true))
+    }
+
+    private fun onNav(sbn: StatusBarNotification, title: String, text: String) {
+        val n = sbn.notification
+        actPkg[Act.NAV] = sbn.packageName
+        val arrow = n.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull(96)
+            ?: nav?.arrow?.takeIf { nav?.key == sbn.key }
+        val (dist, instr) = if (title.any { it.isDigit() } || text.isBlank()) title to text else text to title
+        nav = NavInfo(sbn.key, dist.ifBlank { "Itinéraire" }, instr, arrow, n.contentIntent)
+    }
+
+    private fun onRec(sbn: StatusBarNotification) {
+        val n = sbn.notification
+        actPkg[Act.REC] = sbn.packageName
+        // l'heure de début vient de la notification si elle l'affiche, sinon de sa première apparition
+        val start = when {
+            rec?.key == sbn.key -> rec!!.whenMs
+            n.`when` > 0 && System.currentTimeMillis() - n.`when` < 6 * 3600_000L -> n.`when`
+            else -> System.currentTimeMillis()
+        }
+        if (rec?.key != sbn.key) log("Dot : enregistrement de l'écran (${sbn.packageName})")
+        rec = RecInfo(sbn.key, start, n.contentIntent, findAction(n, STOP_WORDS))
     }
 
     private fun onTimer(sbn: StatusBarNotification, title: String) {
@@ -1066,16 +1136,25 @@ class DotController(val app: Application) {
                     Mode.COMPACT_MEDIA -> mediaContent
                     Mode.COMPACT_TIMER -> timer?.content
                     Mode.COMPACT_CALL -> call?.content
-                    else -> null
+                    Mode.COMPACT_NAV -> nav?.content
+                    else -> null // enregistrement : le Dot se déplie (bouton Arrêter)
                 }
                 if (pi != null) { launchFromDot(pi); return } else { userExpanded = true; bumpCollapse() }
             }
+            mode == Mode.FLASH && flash?.kind in setOf(FlashInfo.Kind.HEADPHONES, FlashInfo.Kind.LISTEN) && podsUp -> {
+                flash = null; podsOpen = true; bumpPods()
+            }
+            mode == Mode.EXP_PODS -> { podsOpen = false }
+            mode == Mode.CASE -> { caseInfo = null }
+            mode == Mode.SOMA -> { val pi = somaReply?.open; somaReply = null; if (pi != null) { launchFromDot(pi); return } }
             mode == Mode.ALERT && replying -> {}
             mode == Mode.ALERT -> { alert?.content?.let(::fire); alert = null }
             mode == Mode.ALARM -> alarm?.content?.let(::fire)
             mode == Mode.EXP_CALL_IN -> call?.content?.let(::fire)
             mode == Mode.EXP_MEDIA -> { mediaContent?.let(::fire); userExpanded = false }
             mode == Mode.EXP_TIMER -> { timer?.content?.let(::fire); userExpanded = false }
+            mode == Mode.EXP_NAV -> { nav?.content?.let(::fire); userExpanded = false }
+            mode == Mode.EXP_REC -> { userExpanded = false }
             mode == Mode.EXP_CALL -> { call?.content?.let(::fire); userExpanded = false }
             else -> return
         }
@@ -1084,10 +1163,12 @@ class DotController(val app: Application) {
 
     fun onLongPress() {
         if (mode.compact) { userExpanded = true; bumpCollapse(); render() }
+        // Dot au repos + AirPods connectés : appui long = panneau AirPods (modes, batterie)
+        else if (mode == Mode.IDLE && podsUp) { podsOpen = true; bumpPods(); render() }
     }
 
     /** Le Dot réagit à l'appui : il gonfle doucement s'il peut se déplier (activité), sinon juste un petit rebond. */
-    fun canExpand(): Boolean = mode.compact
+    fun canExpand(): Boolean = mode.compact || (mode == Mode.IDLE && podsUp)
 
     // Glisser vers le bas sur le Dot : le centre de notifications suit le doigt
     fun panelDragStart(): Boolean {
@@ -1103,10 +1184,10 @@ class DotController(val app: Application) {
     fun collapseDragStart(): Boolean {
         if (!mode.expanded || mode == Mode.EXP_CALL_IN) { onSwipeUp(); return false }
         main.removeCallbacks(collapse)
-        val a = alert; val u = userExpanded; val f = focus
-        alert = null; userExpanded = false; focus = null
+        val a = alert; val u = userExpanded; val f = focus; val sr = somaReply; val po = podsOpen
+        alert = null; userExpanded = false; focus = null; somaReply = null; podsOpen = false
         val m2 = decide()
-        alert = a; userExpanded = u; focus = f
+        alert = a; userExpanded = u; focus = f; somaReply = sr; podsOpen = po
         val (w2, h2) = sizeOf(m2)
         pill.beginCollapseDrag(w2, h2, radiusOf(m2, h2))
         boostRefresh(1500)
@@ -1121,12 +1202,100 @@ class DotController(val app: Application) {
 
     fun collapseDragEnd(vy: Float) {
         if (pill.dragProgress > 0.33f || vy < -700f) {
-            alert = null; userExpanded = false; focus = null
+            alert = null; somaReply = null; podsOpen = false; userExpanded = false; focus = null
             render() // repart de la forme actuelle : le ressort termine le mouvement
         } else {
             pill.cancelCollapseDrag()
             if (userExpanded) bumpCollapse()
         }
+    }
+
+    // ---------------------------------------------------------------- Sōma : tirer pour ouvrir
+
+    /** Glisser vers le bas sur la réponse de Sōma : le Dot grandit sous le doigt, puis l'app s'ouvre. */
+    fun openDragStart(): Boolean {
+        if (mode != Mode.SOMA || somaReply?.open == null) return false
+        main.removeCallbacks(somaEnd)
+        val tw = geo.screenW - dp(20)
+        val th = (geo.screenW * 1.25f).toInt()
+        // fenêtre agrandie une seule fois (la redimensionner à chaque image ferait sauter la pilule)
+        sizeWindow(tw.toFloat(), th * 1.05f, true)
+        pill.beginCollapseDrag(tw, th, dp(36).toFloat(), fade = false)
+        boostRefresh(2500)
+        return true
+    }
+
+    fun openDragMove(dy: Float) {
+        // la forme suit le doigt, avec un peu de résistance au-delà de la fin
+        val p = dy / dp(320)
+        pill.dragCollapse(if (p < 1f) p else 1f + (p - 1f) * 0.15f)
+    }
+
+    fun openDragEnd(vy: Float) {
+        val pi = somaReply?.open
+        if (pi != null && (pill.dragProgress > 0.3f || vy > 900f)) {
+            somaReply = null
+            launchFromDot(pi)
+            render()
+        } else {
+            pill.cancelCollapseDrag()
+            main.postDelayed(somaEnd, scaled(6000))
+            pill.postDelayed({ if (mode == Mode.SOMA) sizeWindow(pill.pw, pill.ph, true) }, 450)
+        }
+    }
+
+    private val somaEnd = Runnable { somaReply = null; render() }
+
+    private fun onSomaReply(text: String, done: Boolean, open: PendingIntent?, clear: Boolean) {
+        main.removeCallbacks(somaEnd)
+        if (clear) { somaReply = null; render(); return }
+        val first = somaReply == null
+        somaReply = SomaReply(text.trim(), done, open ?: somaReply?.open)
+        if (first) log("Dot : Sōma répond")
+        // lu tranquillement : ~9 s, plus pour une longue réponse
+        main.postDelayed(somaEnd, if (done) scaled((7000L + text.length * 45L).coerceAtMost(20000L)) else 60_000L)
+        somaText?.text = somaShown()
+        render()
+    }
+
+    private fun somaShown(): String = somaReply?.text?.ifEmpty { "Je réfléchis…" }.orEmpty()
+
+    private val somaPaint by lazy { android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 14.5f * ctx.resources.displayMetrics.scaledDensity } }
+    private fun somaLineH() = (somaPaint.fontSpacing * 1.1f).toInt()
+    private fun somaLines(): Int {
+        val t = somaShown()
+        val w = geo.expW - dp(32)
+        if (w <= 0) return 1
+        val l = android.text.StaticLayout.Builder.obtain(t, 0, t.length, somaPaint, w).setLineSpacing(0f, 1.1f).build()
+        return l.lineCount.coerceIn(1, SOMA_MAX_LINES)
+    }
+
+    private fun somaPanel(): View {
+        val p = panel().apply { setPadding(dp(16), geo.contentTop, dp(16), dp(8)) }
+        val head = row()
+        head.addView(View(ctx).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.LILAC, Palette.ELECTRIC)).apply { shape = GradientDrawable.OVAL }
+        }, LinearLayout.LayoutParams(dp(16), dp(16)))
+        head.addView(text("Sōma", 13f, Palette.LILAC, bold = true), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        head.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        head.addView(text("Tirer pour ouvrir", 11.5f, 0x73FFFFFF))
+        p.addView(head, LinearLayout.LayoutParams(-1, dp(24)))
+        val body = TextView(ctx).apply {
+            text = somaShown()
+            setTextColor(if (somaReply?.text.isNullOrEmpty()) Palette.MUTED else 0xF0FFFFFF.toInt())
+            textSize = 14.5f
+            setLineSpacing(0f, 1.1f)
+            includeFontPadding = false
+            maxLines = SOMA_MAX_LINES
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        somaText = body
+        p.addView(body, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        // poignée : invite à tirer vers le bas
+        p.addView(View(ctx).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(0x40FFFFFF) }
+        }, LinearLayout.LayoutParams(dp(34), dp(4)).apply { topMargin = dp(8); gravity = Gravity.CENTER_HORIZONTAL })
+        return p
     }
 
     // ---------------------------------------------------------------- fréquence d'affichage
@@ -1154,7 +1323,7 @@ class DotController(val app: Application) {
     /** Toucher ailleurs que sur le Dot déplié : il se réduit (sauf appel entrant, qui attend une réponse). */
     fun onOutsideTouch() {
         if (!mode.expanded || mode == Mode.EXP_CALL_IN || replying) return
-        main.post { alert = null; userExpanded = false; focus = null; render() }
+        main.post { alert = null; somaReply = null; podsOpen = false; caseInfo = null; userExpanded = false; focus = null; render() }
     }
 
     /** Glisser sur le côté : écarte le Dot replié (comme sur iOS), ou le replie s'il est déplié. */
@@ -1165,6 +1334,9 @@ class DotController(val app: Application) {
         // Dot replié : on le met de côté tant que son activité ne change pas (morceau, minuteur, appel)
         if (mode.compact && !userExpanded) { dismissCurrent(); return }
         alert = null
+        somaReply = null
+        podsOpen = false
+        caseInfo = null
         userExpanded = false
         focus = null
         render()
@@ -1221,6 +1393,8 @@ class DotController(val app: Application) {
     private fun actState(a: Act) = when (a) {
         Act.CALL -> "${call?.key}"
         Act.TIMER -> "${timer?.key}|${timer?.whenMs}"
+        Act.NAV -> "${nav?.key}"
+        Act.REC -> "${rec?.key}"
         Act.MEDIA -> "${media?.title}|${media?.artist}|${media?.playing}"
     }
 
@@ -1233,6 +1407,8 @@ class DotController(val app: Application) {
 
     private fun rawActivities(): List<Act> = buildList {
         if (call != null && call?.incoming != true) add(Act.CALL)
+        if (nav != null) add(Act.NAV)
+        if (rec != null) add(Act.REC)
         if (timer != null) add(Act.TIMER)
         if (mediaVisible()) add(Act.MEDIA)
     }
@@ -1391,11 +1567,17 @@ class DotController(val app: Application) {
         if (alarm != null && !locked) return Mode.ALARM
         if (charge != null) return Mode.CHARGE
         if (torch != null) return Mode.TORCH
+        if (caseInfo != null) return Mode.CASE
+        if (podsOpen && podsUp && !locked) return Mode.EXP_PODS
+        if (flash != null) return Mode.FLASH
+        if (somaReply != null && !locked) return Mode.SOMA
         if (auth != null) return Mode.AUTH
         if (alert != null) return Mode.ALERT
         val top = when (primaryAct()) {
             Act.CALL -> Mode.COMPACT_CALL
             Act.TIMER -> Mode.COMPACT_TIMER
+            Act.NAV -> Mode.COMPACT_NAV
+            Act.REC -> Mode.COMPACT_REC
             Act.MEDIA -> Mode.COMPACT_MEDIA
             null -> null
         }
@@ -1404,6 +1586,8 @@ class DotController(val app: Application) {
         return when (top) {
             Mode.COMPACT_CALL -> Mode.EXP_CALL
             Mode.COMPACT_TIMER -> Mode.EXP_TIMER
+            Mode.COMPACT_NAV -> Mode.EXP_NAV
+            Mode.COMPACT_REC -> Mode.EXP_REC
             else -> Mode.EXP_MEDIA
         }
     }
@@ -1413,8 +1597,15 @@ class DotController(val app: Application) {
         Mode.AUTH -> "auth"
         Mode.CHARGE -> "charge|${charge?.kind}|${charge?.level}"
         Mode.TORCH -> "torch|$torch"
+        Mode.FLASH -> "flash|$flash"
+        Mode.EXP_PODS -> "pods|$podsBattery|${pods?.mode}|${spatialOn()}"
+        Mode.CASE -> "case|$caseInfo"
+        Mode.SOMA -> "soma|${somaLines()}|${somaReply?.text?.isEmpty()}"
+        Mode.COMPACT_NAV, Mode.EXP_NAV -> "$m|${nav?.distance}|${nav?.instruction}|${nav?.arrow?.let { System.identityHashCode(it) }}"
+        Mode.COMPACT_REC, Mode.EXP_REC -> "$m|${rec?.key}|${rec?.whenMs}"
         Mode.ALARM -> "alarm|${alarm?.key}|${alarm?.title}|${alarm?.text}"
-        Mode.COMPACT_MEDIA, Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}"
+        Mode.COMPACT_MEDIA -> "$m|${media?.title}|${media?.artist}"
+        Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}|$podsUp|$lastPodsMode"
         Mode.COMPACT_TIMER, Mode.EXP_TIMER -> "$m|${timer?.key}|${timer?.whenMs}|${timer?.label}|${timer?.actions?.map { it.first }}"
         Mode.COMPACT_CALL, Mode.EXP_CALL, Mode.EXP_CALL_IN -> "$m|${call?.name}|${call?.whenMs}|${call?.showTimer}"
         Mode.ALERT -> "$m|${alert?.key}|${alert?.title}|${alert?.text}|${canReply()}|$replying"
@@ -1424,7 +1615,14 @@ class DotController(val app: Application) {
         // caméra avant : One UI dessine un anneau noir autour d'elle, le Dot grandit pour le couvrir
         Mode.IDLE -> if (ringMode(m)) geo.idleW to geo.ringH else geo.idleW to geo.idleH
         Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
-        Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL -> geo.compactW to geo.compactH
+        Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL, Mode.COMPACT_REC -> geo.compactW to geo.compactH
+        Mode.COMPACT_NAV -> min(geo.compactW + dp(24), geo.expW) to geo.compactH
+        Mode.FLASH -> min(geo.compactW + dp(when (flash?.kind) { FlashInfo.Kind.HEADPHONES -> 64; FlashInfo.Kind.LISTEN -> 120; else -> 84 }), geo.expW) to geo.compactH
+        Mode.EXP_PODS -> geo.expW to geo.contentTop + dp(44 + 12 + 62 + 10 + 34 + 6)
+        Mode.CASE -> geo.expW to geo.contentTop + dp(24 + 12 + 92 + 12 + (if (caseInfo?.connected == true) 0 else 50) + 8)
+        Mode.EXP_NAV -> geo.expW to geo.contentTop + dp(76)
+        Mode.SOMA -> geo.expW to geo.contentTop + dp(24 + 6 + 16) + somaLines() * somaLineH() + dp(4)
+        Mode.EXP_REC -> geo.expW to geo.contentTop + dp(66)
         Mode.CHARGE -> min(geo.compactW + dp(72), geo.expW) to geo.compactH
         Mode.TORCH -> min(geo.compactW + dp(56), geo.expW) to geo.compactH
         Mode.ALARM -> geo.expW to geo.contentTop + dp(54 + 12 + 44 + 18)
@@ -1433,7 +1631,7 @@ class DotController(val app: Application) {
             canReply() -> dp(10 + 40)
             else -> 0
         }
-        Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(140)
+        Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(158)
         Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN -> geo.expW to geo.contentTop + dp(66)
     }
 
@@ -1524,6 +1722,8 @@ class DotController(val app: Application) {
 
     private fun buildSecondary(a: Act): View = when (a) {
         Act.TIMER -> glyph(Glyph.Kind.TIMER, Palette.ORANGE)
+        Act.NAV -> navArrow(nav?.arrow, 2)
+        Act.REC -> glyph(Glyph.Kind.REC, Palette.RED)
         Act.CALL -> glyph(Glyph.Kind.PHONE, Palette.GREEN)
         Act.MEDIA -> FrameLayout(ctx).apply {
             // petit égaliseur centré dans la bulle
@@ -1637,6 +1837,14 @@ class DotController(val app: Application) {
                 if (call!!.showTimer) chrono(call!!.whenMs, false, 14f, Palette.GREEN)
                 else text("Appel", 14f, Palette.GREEN, bold = true)
             )
+            Mode.COMPACT_NAV -> compact(navArrow(nav?.arrow, 3), text(nav?.distance.orEmpty(), 14f, Palette.WHITE, bold = true))
+            Mode.COMPACT_REC -> compact(glyph(Glyph.Kind.REC, Palette.RED), chrono(rec!!.whenMs, false, 14f, Palette.RED))
+            Mode.EXP_NAV -> navPanel()
+            Mode.EXP_REC -> recPanel()
+            Mode.FLASH -> flashPill()
+            Mode.EXP_PODS -> podsPanel()
+            Mode.CASE -> casePanel()
+            Mode.SOMA -> somaPanel()
             Mode.EXP_MEDIA -> mediaPanel()
             Mode.EXP_TIMER -> timerPanel()
             Mode.EXP_CALL_IN -> callPanel(incoming = true)
@@ -1678,6 +1886,491 @@ class DotController(val app: Application) {
             FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(16) })
         return f
     }
+
+    /** Écouteurs : icône à gauche, batterie à droite. Sonnerie : cloche à gauche, mode à droite. */
+    private fun flashPill(): View {
+        val fl = flash ?: FlashInfo(FlashInfo.Kind.RING, "")
+        val f = FrameLayout(ctx)
+        val (kind, color) = when (fl.kind) {
+            FlashInfo.Kind.HEADPHONES -> Glyph.Kind.HEADPHONES to Palette.WHITE
+            FlashInfo.Kind.RING -> Glyph.Kind.BELL to Palette.WHITE
+            FlashInfo.Kind.VIBRATE -> Glyph.Kind.VIBRATE to Palette.ORANGE
+            FlashInfo.Kind.SILENT -> Glyph.Kind.BELL_OFF to Palette.RED
+            FlashInfo.Kind.LISTEN -> modeGlyph(fl.level) to Palette.WHITE
+        }
+        val icon = glyph(kind, color)
+        f.addView(icon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(12) })
+        if (fl.kind == FlashInfo.Kind.SILENT) {
+            // la cloche bascule, comme le bouton silencieux de l'iPhone
+            icon.rotation = -18f
+            icon.animate().rotation(0f).setDuration(scaled(520)).setInterpolator(Spring(9.0, 0.35)).start()
+        }
+        val right = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (fl.kind == FlashInfo.Kind.LISTEN) {
+            right.addView(text(fl.label, 13f, Palette.WHITE, bold = true))
+        } else if (fl.kind == FlashInfo.Kind.HEADPHONES && fl.level >= 0) {
+            right.addView(text("${fl.level} %", 13f, Palette.WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
+            right.addView(BatteryView(ctx, ChargeInfo(ChargeInfo.Kind.UNPLUGGED, fl.level)), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
+        } else {
+            right.addView(text(fl.label, 13f, if (fl.kind == FlashInfo.Kind.HEADPHONES) Palette.GREEN else color, bold = true))
+        }
+        f.addView(right, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(14) })
+        return f
+    }
+
+    private fun navArrow(bmp: Bitmap?, pad: Int): View =
+        if (bmp != null) ImageView(ctx).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(pad), dp(pad), dp(pad), dp(pad)) }
+        else glyph(Glyph.Kind.ARROW, Palette.WHITE)
+
+    private fun navPanel(): View {
+        val n = nav!!
+        val p = panel()
+        val r = row()
+        r.add(navArrow(n.arrow, 4).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x334C5BFF) }
+        }, dp(50))
+        r.add(column(
+            text(n.distance, 24f, Palette.WHITE, bold = true),
+            text(n.instruction, 13.5f, Palette.MUTED).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        ), weight = 1f, start = dp(14))
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(64)))
+        return p
+    }
+
+    private fun recPanel(): View {
+        val rc = rec!!
+        val p = panel()
+        val r = row()
+        r.add(glyph(Glyph.Kind.REC, Palette.RED, bg = 0x33FF453A), dp(42))
+        r.add(column(
+            text("Enregistrement de l'écran", 13f, Palette.MUTED),
+            chrono(rc.whenMs, false, 24f, Palette.RED)
+        ), weight = 1f, start = dp(12))
+        rc.stop?.let { pi -> r.add(chip("Arrêter") { fire(pi); bumpCollapse() }, start = dp(8)) }
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        return p
+    }
+
+    // ---------------------------------------------------------------- écouteurs, sonnerie
+
+    private val flashEnd = Runnable { flash = null; render() }
+
+    private fun showFlash(f: FlashInfo, ms: Long) {
+        log("Dot : ${f.kind} ${f.label} ${if (f.level >= 0) "${f.level} %" else ""}")
+        flash = f
+        main.removeCallbacks(flashEnd)
+        main.postDelayed(flashEnd, scaled(ms))
+        render()
+        pill.nudge(0.05f)
+    }
+
+    private fun watchRinger() {
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                if (isInitialStickyBroadcast) return
+                val m = i.getIntExtra(android.media.AudioManager.EXTRA_RINGER_MODE, -1)
+                val f = when (m) {
+                    android.media.AudioManager.RINGER_MODE_SILENT -> FlashInfo(FlashInfo.Kind.SILENT, "Silencieux")
+                    android.media.AudioManager.RINGER_MODE_VIBRATE -> FlashInfo(FlashInfo.Kind.VIBRATE, "Vibreur")
+                    android.media.AudioManager.RINGER_MODE_NORMAL -> FlashInfo(FlashInfo.Kind.RING, "Sonnerie")
+                    else -> return
+                }
+                showFlash(f, 1700)
+            }
+        }, android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION), Context.RECEIVER_EXPORTED)
+    }
+
+    /** Écouteurs Bluetooth : à la connexion, leur nom puis leur batterie dès qu'elle est connue. */
+    private var headset: android.bluetooth.BluetoothDevice? = null
+    private var headsetAt = 0L
+
+    private fun watchHeadphones() {
+        val battery = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        val f = android.content.IntentFilter().apply {
+            addAction("android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED")
+            addAction("android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED")
+            addAction(battery)
+        }
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                try {
+                    val dev = i.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE, android.bluetooth.BluetoothDevice::class.java) ?: return
+                    if (i.action == battery) {
+                        val lvl = i.getIntExtra("android.bluetooth.device.extra.BATTERY_LEVEL", -1)
+                        // batterie reçue juste après la connexion : on la montre dans la même pilule
+                        if (lvl >= 0 && dev == headset && SystemClock.uptimeMillis() - headsetAt < 6000) showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, nameOf(dev), lvl), 2600)
+                        return
+                    }
+                    val state = i.getIntExtra(android.bluetooth.BluetoothProfile.EXTRA_STATE, -1)
+                    if (state == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && pods?.device == dev) {
+                        pods?.close(); podsUp = false; podsBattery = null
+                        if (mode == Mode.EXP_PODS) { podsOpen = false; render() }
+                    }
+                    if (state != android.bluetooth.BluetoothProfile.STATE_CONNECTED) return
+                    if (AirPodsLink.isAirPods(dev)) main.postDelayed({ podsLink()?.connect(dev) }, 1200)
+                    if (dev == headset && SystemClock.uptimeMillis() - headsetAt < 6000) return // A2DP puis casque : une seule fois
+                    headset = dev; headsetAt = SystemClock.uptimeMillis()
+                    val lvl = try { dev.javaClass.getMethod("getBatteryLevel").invoke(dev) as Int } catch (_: Throwable) { -1 }
+                    showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, if (lvl >= 0) nameOf(dev) else "Connectés", lvl), 2600)
+                    if (lvl < 0 && !AirPodsLink.isAirPods(dev)) scanApplePods(dev)
+                    else if (lvl < 0) main.postDelayed({ if (podsBattery == null) scanApplePods(dev) }, 2500) // canal AACP absent : balise BLE
+                } catch (t: Throwable) { log("écouteurs : $t") }
+            }
+        }, f, Context.RECEIVER_EXPORTED)
+        // interface système redémarrée alors que les AirPods étaient déjà connectés
+        main.postDelayed({ connectedPods()?.let { d -> log("AirPods : déjà connectés, ouverture du canal"); podsLink()?.connect(d) } ?: log("AirPods : aucun connecté au démarrage") }, 2500)
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun connectedPods(): android.bluetooth.BluetoothDevice? = try {
+        app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices.firstOrNull { d ->
+            AirPodsLink.isAirPods(d) && (d.javaClass.getMethod("isConnected").invoke(d) as Boolean)
+        }
+    } catch (_: Throwable) { null }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun bondedPods(): android.bluetooth.BluetoothDevice? = try {
+        app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices.firstOrNull { AirPodsLink.isAirPods(it) }
+    } catch (_: Throwable) { null }
+
+    // ---------------------------------------------------------------- AirPods : boîtier ouvert, audio spatial, état pour l'app
+
+    private var caseInfo: CaseInfo? = null
+    private var caseScanning: android.bluetooth.le.ScanCallback? = null
+    private var lidOpen: Boolean? = null
+    private var lidSeenAt = 0L
+    private var caseShownAt = 0L
+    private val caseEnd = Runnable { caseInfo = null; render() }
+    private val lidClosed = Runnable { lidOpen = false }
+
+    private fun showCase(c: CaseInfo) {
+        caseInfo = c
+        main.removeCallbacks(caseEnd)
+        main.postDelayed(caseEnd, scaled(if (c.connected) 5000 else 9000))
+        render()
+    }
+
+    /** Écoute la balise des AirPods tant que l'écran est allumé (mode économe). */
+    @android.annotation.SuppressLint("MissingPermission")
+    /**
+     * Balise du boîtier (BLE, Apple 0x004C, type 0x07) : couvercle, batteries.
+     * Deux sources : un scan ici même (seulement si la localisation est active : SystemUI n'a pas
+     * déclaré « ne localise pas »), et surtout le scan de l'app MirAi, qui l'a déclaré et marche donc
+     * localisation coupée ; elle renvoie chaque balise ici (commande « airpods_beacon »).
+     */
+    private fun caseScan(on: Boolean) {
+        val want = on && glass.podsPopup && bondedPods() != null
+        try {
+            app.sendBroadcast(android.content.Intent("com.mirai.dynamicdot.action.CASE_SCAN")
+                .setPackage("com.mirai.dynamicdot").putExtra("on", want))
+        } catch (t: Throwable) { log("AirPods : app MirAi injoignable pour la balise ($t)") }
+        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null }
+        if (!want) {
+            caseScanning?.let { cb -> try { scanner?.stopScan(cb) } catch (_: Throwable) {} }
+            caseScanning = null
+            return
+        }
+        if (lidOpen == null) lidOpen = false
+        if (caseScanning != null || scanner == null) return
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(type: Int, r: android.bluetooth.le.ScanResult) {
+                val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
+                val rssi = r.rssi
+                main.post { onBeacon(d, rssi) }
+            }
+        }
+        try {
+            val filter = android.bluetooth.le.ScanFilter.Builder()
+                .setManufacturerData(0x004C, byteArrayOf(0x07, 0x19), byteArrayOf(0xFF.toByte(), 0xFF.toByte())).build()
+            val set = android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED).build()
+            scanner.startScan(listOf(filter), set, cb)
+            caseScanning = cb
+        } catch (t: Throwable) { log("AirPods : balise non suivie ici ($t)") }
+    }
+
+    /** Une balise du boîtier (fil principal). La fenêtre s'ouvre quand le couvercle passe de fermé à ouvert. */
+    private fun onBeacon(d: ByteArray, rssi: Int) {
+        if (d.size < 11 || d[0].toInt() != 0x07) return
+        if (rssi < -68) return // seulement un boîtier tout près du téléphone
+        val status = d[5].toInt() and 0xFF
+        val podsB = d[6].toInt() and 0xFF
+        val flagsCase = d[7].toInt() and 0xFF
+        val open = ((d[8].toInt() shr 3) and 0x01) == 0
+        val flipped = ((status shr 5) and 0x01) == 0
+        fun pct(n: Int) = when (n) { in 0..9 -> n * 10 + 5; in 10..14 -> 100; else -> -1 }
+        val l = pct(if (flipped) (podsB shr 4) and 0xF else podsB and 0xF)
+        val rr = pct(if (flipped) podsB and 0xF else (podsB shr 4) and 0xF)
+        val flags = (flagsCase shr 4) and 0xF
+        val info = CaseInfo(l, rr, pct(flagsCase and 0xF),
+            if (flipped) flags and 0x2 != 0 else flags and 0x1 != 0,
+            if (flipped) flags and 0x1 != 0 else flags and 0x2 != 0,
+            flags and 0x4 != 0, connected = connectedPods() != null)
+        dlog("AirPods : balise rssi=$rssi couvercle=${if (open) "ouvert" else "fermé"} G=$l D=$rr boîtier=${info.case}")
+        lidSeenAt = SystemClock.uptimeMillis()
+        main.removeCallbacks(lidClosed); main.postDelayed(lidClosed, 2500)
+        val was = lidOpen
+        lidOpen = open
+        // les deux écouteurs dans les oreilles : ce n'est pas un boîtier qu'on ouvre
+        val worn = podsUp && inEar == 2
+        if (open && was != true && screenOn && !worn && SystemClock.uptimeMillis() - caseShownAt > 8000) {
+            caseShownAt = SystemClock.uptimeMillis()
+            log("AirPods : boîtier ouvert (G ${info.left}, D ${info.right}, boîtier ${info.case})")
+            showCase(info)
+        } else if (mode == Mode.CASE && open) { caseInfo = info.copy(connected = caseInfo?.connected == true || info.connected); render() }
+        else if (!open && mode == Mode.CASE) { main.removeCallbacks(caseEnd); main.postDelayed(caseEnd, 600) }
+    }
+
+    /** Fenêtre du boîtier : les trois batteries en anneaux, et « Connecter » s'ils ne sont pas sur ce téléphone. */
+    private fun casePanel(): View {
+        val c = caseInfo ?: CaseInfo(-1, -1, -1, false, false, false, true)
+        val p = panel().apply { setPadding(dp(16), geo.contentTop, dp(16), dp(8)) }
+        p.addView(text(bondedPods()?.let { nameOf(it).substringBefore(" de ") } ?: "AirPods", 15f, Palette.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-1, dp(24)))
+        val ringsRow = row().apply { gravity = Gravity.CENTER }
+        fun ring(label: String, v: Int, ch: Boolean) = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(BatteryRing(ctx, v, ch), LinearLayout.LayoutParams(dp(62), dp(62)))
+            addView(text(label, 11.5f, Palette.MUTED), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        }
+        ringsRow.add(ring("Gauche", c.left, c.leftCharging))
+        ringsRow.add(ring("Droit", c.right, c.rightCharging), start = dp(26))
+        ringsRow.add(ring("Boîtier", c.case, c.caseCharging), start = dp(26))
+        p.addView(ringsRow, LinearLayout.LayoutParams(-1, dp(92)).apply { topMargin = dp(12) })
+        if (!c.connected) {
+            p.addView(text("Connecter", 15f, Palette.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply { cornerRadius = dp(21).toFloat(); setColor(Palette.ELECTRIC) }
+                isClickable = true
+                setOnClickListener { connectPods(); caseInfo = c.copy(connected = true); render() }
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(12) })
+        }
+        return p
+    }
+
+    /** Ramène les AirPods sur ce téléphone (ils étaient sur l'iPhone ou dans le boîtier). */
+    private fun connectPods() {
+        val d = bondedPods() ?: return
+        try {
+            d.javaClass.getMethod("connect").invoke(d)
+            log("AirPods : connexion demandée")
+        } catch (t: Throwable) { log("AirPods : connexion impossible ($t)") }
+        main.postDelayed({ if (podsUp) pods?.takeOver() }, 3000)
+    }
+
+    /** Audio spatial d'Android (Dolby) pour les AirPods : son placé autour de soi, sans suivi de la tête. */
+    private fun spatialAttrs(): Any? {
+        val dev = pods?.device ?: connectedPods() ?: return null
+        return try {
+            val cls = Class.forName("android.media.AudioDeviceAttributes")
+            cls.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
+                .newInstance(2 /* ROLE_OUTPUT */, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, dev.address)
+        } catch (t: Throwable) { log("audio spatial : $t"); null }
+    }
+
+    private fun spatialOn(): Boolean = try {
+        val sp = app.getSystemService(android.media.AudioManager::class.java).spatializer
+        val a = spatialAttrs()
+        a != null && (sp.javaClass.getMethod("getCompatibleAudioDevices").invoke(sp) as List<*>).any { it == a } && sp.isEnabled
+    } catch (_: Throwable) { false }
+
+    private fun setSpatial(on: Boolean) {
+        try {
+            val sp = app.getSystemService(android.media.AudioManager::class.java).spatializer
+            val a = spatialAttrs() ?: return
+            val cls = Class.forName("android.media.AudioDeviceAttributes")
+            sp.javaClass.getMethod(if (on) "addCompatibleAudioDevice" else "removeCompatibleAudioDevice", cls).invoke(sp, a)
+            if (on) sp.javaClass.getMethod("setEnabled", Boolean::class.javaPrimitiveType).invoke(sp, true)
+            log("AirPods : audio spatial ${if (on) "activé" else "coupé"} (disponible : ${sp.isAvailable})")
+        } catch (t: Throwable) { log("audio spatial impossible : $t") }
+    }
+
+    /** État des AirPods envoyé à l'app MirAi (page des Paramètres, bouton du centre de contrôle). */
+    private fun pushPodsState() {
+        val b = podsBattery
+        try {
+            app.sendBroadcast(android.content.Intent("com.mirai.dynamicdot.action.AIRPODS_STATE").setPackage("com.mirai.dynamicdot")
+                .putExtra("up", podsUp)
+                .putExtra("name", pods?.device?.let { nameOf(it).substringBefore(" de ") } ?: "AirPods")
+                .putExtra("left", b?.left ?: -1).putExtra("right", b?.right ?: -1).putExtra("case", b?.case ?: -1)
+                .putExtra("mode", pods?.mode ?: 0).putExtra("spatial", spatialOn()))
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * AirPods : Android ne reçoit pas leur batterie. Ils l'annoncent en Bluetooth basse consommation
+     * (données Apple 0x004C, type 0x07) : on écoute quelques secondes et on lit l'écouteur le plus bas.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun scanApplePods(dev: android.bluetooth.BluetoothDevice) {
+        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null } ?: return
+        var stopped = false
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(type: Int, r: android.bluetooth.le.ScanResult) {
+                if (stopped || r.rssi < -70) return // seulement des écouteurs tout proches
+                val d = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
+                if (d.size != 27 || d[0].toInt() != 0x07) return
+                val n = { i: Int -> (d[i / 2].toInt() shr (if (i % 2 == 0) 4 else 0)) and 0xF }
+                val flip = (n(10) and 0x2) == 0
+                val left = n(if (flip) 12 else 13); val right = n(if (flip) 13 else 12)
+                val pct = { v: Int -> if (v == 10) 100 else if (v in 0..9) v * 10 + 5 else -1 }
+                val lvl = listOf(pct(left), pct(right)).filter { it >= 0 }.minOrNull() ?: return
+                stopped = true
+                main.post {
+                    try { scanner.stopScan(this) } catch (_: Throwable) {}
+                    log("écouteurs : batterie lue en BLE ($lvl %)")
+                    if (dev == headset && SystemClock.uptimeMillis() - headsetAt < 8000) showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, nameOf(dev), lvl), 2600)
+                }
+            }
+        }
+        try {
+            val filter = android.bluetooth.le.ScanFilter.Builder().setManufacturerData(0x004C, byteArrayOf(0x07), byteArrayOf(0xFF.toByte())).build()
+            val set = android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+            scanner.startScan(listOf(filter), set, cb)
+            main.postDelayed({ if (!stopped) { stopped = true; try { scanner.stopScan(cb) } catch (_: Throwable) {} } }, 6000)
+        } catch (t: Throwable) { log("écouteurs : lecture BLE impossible : $t") }
+    }
+
+    // ---------------------------------------------------------------- AirPods (canal de contrôle)
+
+    private var pods: AirPodsLink? = null
+    private var podsUp = false
+    private var podsOpen = false
+    private var podsBattery: AirPodsLink.Battery? = null
+    private var inEar = -1
+    private var pausedByEar = false
+    private val podsClose = Runnable { podsOpen = false; render() }
+    private fun bumpPods() { main.removeCallbacks(podsClose); main.postDelayed(podsClose, scaled(8000)) }
+
+    @android.annotation.SuppressLint("MissingPermission", "HardwareIds")
+    private var linkUpAt = 0L
+    private var podsTodo: ((AirPodsLink) -> Unit)? = null
+
+    /** Agit sur les AirPods ; si le canal n'est pas ouvert, l'ouvre d'abord puis agit. */
+    private fun withPods(action: (AirPodsLink) -> Unit) {
+        val p = podsLink()
+        if (p != null && podsUp) { action(p); return }
+        val dev = connectedPods() ?: run { log("AirPods : pas connectés, commande ignorée"); return }
+        podsTodo = action
+        log("AirPods : canal fermé, réouverture avant la commande")
+        p?.connect(dev)
+    }
+
+    private fun podsLink(): AirPodsLink? {
+        pods?.let { return it }
+        val adapter = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter } catch (_: Throwable) { null } ?: return null
+        val mac = (try { adapter.address } catch (_: Throwable) { null })?.takeIf { it != "02:00:00:00:00:00" }
+            ?: android.provider.Settings.Secure.getString(app.contentResolver, "bluetooth_address").orEmpty()
+        return AirPodsLink(adapter, mac.uppercase(), main, object : AirPodsLink.Listener {
+            override fun onLink(up: Boolean, error: String?) {
+                podsUp = up
+                if (up) linkUpAt = SystemClock.uptimeMillis()
+                log(if (up) "AirPods : canal de contrôle connecté" else "AirPods : canal fermé${error?.let { " ($it)" } ?: ""}")
+                val todo = podsTodo; podsTodo = null
+                if (up) todo?.let { t -> pods?.let(t) }
+                pushPodsState()
+                if (!up && mode == Mode.EXP_PODS) { podsOpen = false; render() }
+            }
+            override fun onBattery(b: AirPodsLink.Battery) {
+                val first = podsBattery == null
+                podsBattery = b
+                pushPodsState()
+                if (first) log("AirPods : batterie G ${b.left} %, D ${b.right} %, boîtier ${b.case} %")
+                val dev = pods?.device
+                if (first && dev != null && flash?.kind == FlashInfo.Kind.HEADPHONES && b.buds >= 0) showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, nameOf(dev), b.buds), 2600)
+                else if (mode == Mode.EXP_PODS) render()
+            }
+            override fun onMode(m: Int) {
+                val shown = lastPodsMode
+                lastPodsMode = m
+                pushPodsState()
+                if (mode == Mode.EXP_PODS || mode == Mode.EXP_MEDIA) { render(); if (mode == Mode.EXP_PODS) return }
+                // changé depuis l'écouteur (appui long) : pilule comme sur l'iPhone.
+                // Pas juste après la connexion : les AirPods annoncent alors leur mode, ce n'est pas un changement
+                // (la pilule « Connectés » doit passer seule).
+                val justLinked = SystemClock.uptimeMillis() - linkUpAt < 5000
+                if (shown != 0 && shown != m && !justLinked) showFlash(FlashInfo(FlashInfo.Kind.LISTEN, modeName(m), m), 1800)
+            }
+            override fun onEar(primary: Int, secondary: Int) {
+                val n = listOf(primary, secondary).count { it == 0 }
+                val prev = inEar
+                inEar = n
+                if (prev < 0) return
+                val mc = mediaController
+                if (!glass.podsEarPause) return
+                if (n < prev && n < 2 && media?.playing == true && mc != null) {
+                    log("AirPods : écouteur retiré, pause"); pausedByEar = true; mc.transportControls.pause()
+                } else if (n == 2 && pausedByEar && mc != null) {
+                    log("AirPods : écouteurs remis, lecture"); pausedByEar = false; mc.transportControls.play()
+                }
+            }
+            override fun onTakenBy(name: String) {
+                log("AirPods : passés sur $name")
+                showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, "Sur $name"), 2200)
+            }
+        }).also { pods = it }
+    }
+
+    private var lastPodsMode = 0
+
+    private fun modeName(m: Int) = when (m) {
+        1 -> "Désactivé"; 2 -> "Réduction du bruit"; 3 -> "Transparence"; 4 -> "Adaptatif"; else -> "AirPods"
+    }
+    private fun modeGlyph(m: Int) = when (m) {
+        2 -> Glyph.Kind.ANC; 3 -> Glyph.Kind.TRANSPARENCY; 4 -> Glyph.Kind.ADAPTIVE; else -> Glyph.Kind.NOISE_OFF
+    }
+
+    /** AirPods dépliés : batterie de chaque élément, puis les quatre modes d'écoute. */
+    private fun podsPanel(): View {
+        val b = podsBattery
+        val p = panel().apply { setPadding(dp(16), geo.contentTop, dp(16), dp(6)) }
+        val head = row()
+        head.add(glyph(Glyph.Kind.HEADPHONES, Palette.WHITE, bg = 0x26FFFFFF), dp(40))
+        head.add(text(pods?.device?.let { nameOf(it) }?.substringBefore(" de ") ?: "AirPods", 15f, Palette.WHITE, bold = true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, weight = 1f, start = dp(12))
+        fun cell(label: String, v: Int, ch: Boolean) = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(text(if (v >= 0) "$v %" else "—", 13f, if (ch) Palette.GREEN else if (v in 0..20) Palette.RED else Palette.WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
+            addView(text(label, 10.5f, Palette.MUTED))
+        }
+        if (b != null) {
+            head.add(cell("G", b.left, b.leftCharging), start = dp(8))
+            head.add(cell("D", b.right, b.rightCharging), start = dp(12))
+            head.add(cell("Boîtier", b.case, b.caseCharging), start = dp(12))
+        }
+        p.addView(head, LinearLayout.LayoutParams(-1, dp(44)))
+        val modes = row().apply { weightSum = 4f }
+        val cur = pods?.mode ?: 0
+        for (m in listOf(1, 3, 4, 2)) {
+            val on = m == cur
+            modes.addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(if (on) Palette.WHITE else 0x1FFFFFFF) }
+                addView(ImageView(ctx).apply { setImageDrawable(Glyph(modeGlyph(m), if (on) Palette.PILL else Palette.WHITE)) }, LinearLayout.LayoutParams(dp(22), dp(22)))
+                addView(text(when (m) { 1 -> "Désactivé"; 2 -> "Réduction"; 3 -> "Transparence"; else -> "Adaptatif" }, 10.5f, if (on) Palette.PILL else Palette.WHITE).apply {
+                    maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+                isClickable = true
+                setOnClickListener { pods?.setMode(m); lastPodsMode = m; bumpPods(); main.postDelayed({ render() }, 120) }
+            }, LinearLayout.LayoutParams(0, dp(62), 1f).apply { marginStart = if (m == 1) 0 else dp(6) })
+        }
+        p.addView(modes, LinearLayout.LayoutParams(-1, dp(62)).apply { topMargin = dp(12) })
+        val sp = spatialOn()
+        p.addView(row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { cornerRadius = dp(17).toFloat(); setColor(if (sp) 0x334C5BFF else 0x1FFFFFFF) }
+            setPadding(dp(14), 0, dp(14), 0)
+            add(text("Audio spatial", 13f, Palette.WHITE, bold = true), weight = 1f)
+            add(text(if (sp) "Activé" else "Désactivé", 12.5f, if (sp) Palette.LILAC else Palette.MUTED))
+            isClickable = true
+            setOnClickListener { setSpatial(!sp); bumpPods(); render() }
+        }, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(10) })
+        return p
+    }
+
+    private fun nameOf(d: android.bluetooth.BluetoothDevice): String =
+        try { d.alias ?: d.name ?: "Écouteurs" } catch (_: Throwable) { "Écouteurs" }
 
     // ---------------------------------------------------------------- lampe torche
 
@@ -1768,7 +2461,38 @@ class DotController(val app: Application) {
             ((mi.position + now) / mi.duration).toFloat().coerceIn(0f, 1f)
         }.apply { color = accent() }, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
 
+        // Temps écoulé et restant sous la barre, comme sur l'iPhone
+        val times = row()
+        val elapsed = text("", 11f, Palette.MUTED).apply { fontFeatureSettings = "tnum" }
+        val remain = text("", 11f, Palette.MUTED).apply { fontFeatureSettings = "tnum"; gravity = Gravity.END }
+        times.add(elapsed, weight = 1f)
+        times.add(remain, weight = 1f)
+        p.addView(times, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        val tick = object : Runnable {
+            override fun run() {
+                val mi = media
+                if (mi != null && mi.duration > 0) {
+                    val now = if (mi.playing) ((SystemClock.elapsedRealtime() - mi.posTime) * mi.speed).toLong() else 0L
+                    val pos = (mi.position + now).coerceIn(0, mi.duration)
+                    elapsed.text = clock(pos); remain.text = "-" + clock(mi.duration - pos)
+                } else { elapsed.text = ""; remain.text = "" }
+                if (elapsed.isAttachedToWindow) elapsed.postDelayed(this, 500)
+            }
+        }
+        elapsed.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { v.post(tick) }
+            override fun onViewDetachedFromWindow(v: View) { v.removeCallbacks(tick) }
+        })
+
         val controls = row().apply { gravity = Gravity.CENTER }
+        // « J'aime » (si l'app le propose) à gauche, sortie audio à droite
+        val like = likeAction()
+        val likeBtn = button(if (like?.second == true) Glyph.Kind.HEART_FILLED else Glyph.Kind.HEART, dp(34)) {
+            toggleLike(); main.postDelayed({ signature = ""; render() }, 450)
+        }.apply { alpha = if (like != null) 1f else 0f; isEnabled = like != null }
+        controls.add(likeBtn, dp(38))
+        if (podsUp) controls.addView(View(ctx), LinearLayout.LayoutParams(dp(44), 1))
+        controls.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         val prev = button(Glyph.Kind.PREV, dp(40)) { prevPressedAt = SystemClock.uptimeMillis(); mediaController?.transportControls?.skipToPrevious() }
         val play = button(Glyph.Kind.PLAY, dp(48)) {
             val c = mediaController?.transportControls ?: return@button
@@ -1777,10 +2501,72 @@ class DotController(val app: Application) {
         val next = button(Glyph.Kind.NEXT, dp(40)) { mediaController?.transportControls?.skipToNext() }
         playBtn = play
         controls.add(prev, dp(44))
-        controls.add(play, dp(52), start = dp(28))
-        controls.add(next, dp(44), start = dp(28))
-        p.addView(controls, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(6) })
+        controls.add(play, dp(52), start = dp(22))
+        controls.add(next, dp(44), start = dp(22))
+        controls.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        // AirPods connectés : leur mode d'écoute, à côté de la sortie audio (touche = panneau AirPods)
+        if (podsUp) controls.add(button(modeGlyph(lastPodsMode), dp(34)) { podsOpen = true; bumpPods(); render() }, dp(38))
+        controls.add(button(if (btAudio()) Glyph.Kind.HEADPHONES else Glyph.Kind.SPEAKER, dp(34)) { openOutputSwitcher() }, dp(38), start = if (podsUp) dp(6) else 0)
+        p.addView(controls, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(2) })
         return p
+    }
+
+    private fun clock(ms: Long): String {
+        val t = ms / 1000
+        return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
+    }
+
+    // ---------------------------------------------------------------- j'aime, sortie audio
+
+    private val LIKE_WORDS = listOf("like", "love", "heart", "favori", "favorite", "aime", "thumb", "coeur", "cœur", "collection", "saved")
+    private val UNLIKE_WORDS = listOf("remove", "retirer", "supprimer", "unlike", "dislike", "déjà", "saved", "liked", "unfav")
+
+    /** Action « j'aime » de l'app (Spotify, YouTube Music…) et si le morceau est déjà aimé. */
+    private fun likeAction(): Pair<Any, Boolean>? {
+        val c = mediaController ?: return null
+        // note « cœur » standard d'Android
+        if (c.ratingType == android.media.Rating.RATING_HEART) {
+            val r = c.metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+            return "rating" to (r?.hasHeart() == true)
+        }
+        val acts = c.playbackState?.customActions.orEmpty()
+        val a = acts.firstOrNull { ca ->
+            val k = (ca.name.toString() + " " + ca.action).lowercase()
+            LIKE_WORDS.any { k.contains(it) } && !k.contains("shuffle") && !k.contains("repeat")
+        } ?: return null
+        val k = (a.name.toString() + " " + a.action).lowercase()
+        return a to UNLIKE_WORDS.any { k.contains(it) }
+    }
+
+    private fun toggleLike() {
+        val c = mediaController ?: return
+        val (a, liked) = likeAction() ?: return
+        try {
+            if (a == "rating") c.transportControls.setRating(android.media.Rating.newHeartRating(!liked))
+            else (a as PlaybackState.CustomAction).let { c.transportControls.sendCustomAction(it, it.extras) }
+            log("Dot : j'aime ${if (liked) "retiré" else "ajouté"}")
+            pill.nudge(0.04f)
+        } catch (t: Throwable) { log("j'aime impossible : $t") }
+    }
+
+    /** Son en Bluetooth (écouteurs, enceinte) plutôt que sur le haut-parleur. */
+    private fun btAudio(): Boolean = try {
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
+    } catch (_: Throwable) { false }
+
+    /** Choix de la sortie audio (comme le bouton AirPlay) : panneau « Sortie multimédia » du système. */
+    private fun openOutputSwitcher() {
+        val pkg = mediaController?.packageName.orEmpty()
+        try {
+            app.sendBroadcast(android.content.Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                .setPackage(app.packageName).putExtra("package_name", pkg))
+            log("Dot : sortie audio ($pkg)")
+        } catch (t: Throwable) { log("sortie audio impossible : $t") }
+        userExpanded = false
+        render()
     }
 
     private fun timerPanel(): View {
@@ -2091,6 +2877,9 @@ class DotController(val app: Application) {
         )
         val ANSWER_WORDS = listOf("répond", "repond", "answer", "accept", "décroch", "decroch")
         val DECLINE_WORDS = listOf("refus", "déclin", "declin", "reject", "rejet", "ignor")
+        const val SOMA_MAX_LINES = 6
+        val STOP_WORDS = listOf("arrêt", "arret", "stop", "terminer")
+        val NAV_APPS = setOf("com.google.android.apps.maps", "com.waze", "com.google.android.apps.mapslite")
         val HANG_UP_WORDS = listOf("raccroch", "hang", "terminer", "end call", "fin de l")
     }
 }

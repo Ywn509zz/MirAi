@@ -70,7 +70,8 @@ object SystemGlass {
             val r = renderers.getOrPut(owner) { GlassRenderer(view.resources.displayMetrics.density) }
             if (r.broken) return false
             view.getLocationOnScreen(loc)
-            return r.draw(canvas, rect, rect, radii.max(), null, 0f, 0f, loc, bmp, shot, unblurred(), radii)
+            scrimViews += view
+            return r.draw(canvas, rect, rect, radii.max(), null, 0f, 0f, loc, bmp, shot, if (ScrimBlur.isNative()) unblurred() else frosted(), radii)
         }
         val cap = captures.getOrPut(root) { WindowCapture(root) }
         cap.request(view)
@@ -83,6 +84,21 @@ object SystemGlass {
             canvas, rect, rect, radii.max(), null, 0f, 0f,
             loc, bmp, cap.rect, frosted(), radii
         )
+    }
+
+    private val scrimViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val scrimLoc = IntArray(2)
+
+    /** Nouveau fond du volet : les cartes en verre reçoivent la texture sans se redessiner. */
+    fun onScrim(bmp: Bitmap, shot: Rect) {
+        if (ScrimBlur.moving()) return
+        var root: View? = null
+        scrimViews.forEach { v ->
+            if (!v.isShown) return@forEach
+            v.getLocationOnScreen(scrimLoc)
+            if (renderers[v]?.refresh(bmp, shot, scrimLoc) == true) root = v.rootView else v.invalidate()
+        }
+        root?.invalidate()
     }
 
     private val stats = HashMap<String, Int>()
@@ -144,7 +160,9 @@ object SystemGlass {
     private var plainCache = GlassSettings()
     private fun unblurred(): GlassSettings {
         val s = settings
-        if (s !== plainFrom) { plainFrom = s; plainCache = s.copy(blur = 0) }
+        // fond du volet déjà flouté : seulement un complément, pour que le réglage « flou » se voie aussi ici
+        // (capture minuscule non floutée : un minimum de flou GPU pour en cacher les pixels)
+        if (s !== plainFrom) { plainFrom = s; plainCache = s.copy(blur = (s.blur * 0.6f).toInt().coerceAtLeast(6)) }
         return plainCache
     }
 
@@ -219,10 +237,18 @@ object SystemGlass {
         private var lastRequest = 0L
         private var running = false
         private val loc = IntArray(2)
-        private val grabber = BackdropGrabber(scale = 0.35f, frameMs = 66L) { bmp, r ->
+        // 30 captures/s : le verre suit bien mieux ce qui bouge derrière ; image plus réduite, le flou la cache
+        private val grabber = BackdropGrabber(scale = 0.25f, frameMs = 33L) { bmp, r ->
             bitmap = bmp
             rect.set(r)
-            invalidateAll()
+            // Les verres déjà dessinés reçoivent juste la nouvelle texture ; seule la racine est invalidée
+            // (les vues gardent leur dessin : pas de redessin du volet entier à chaque capture)
+            var swapped = false
+            views.forEach { v ->
+                v.getLocationOnScreen(loc)
+                if (renderers[v]?.refresh(bmp, r, loc) == true) swapped = true else v.invalidate()
+            }
+            if (swapped) rootRef.get()?.invalidate()
         }
 
         fun invalidateAll() = views.forEach { it.invalidate() }

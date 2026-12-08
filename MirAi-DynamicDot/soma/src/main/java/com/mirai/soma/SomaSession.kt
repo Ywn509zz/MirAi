@@ -94,6 +94,7 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
         conversation = Store.fresh()
         answer.visibility = View.GONE
         glow.play()
+        Llm.warmUp(context)
         card.alpha = 0f
         card.translationY = Theme.dp(context, 40f)
         card.animate().alpha(1f).translationY(0f).setStartDelay(420).setDuration(420).setInterpolator(spring).start()
@@ -103,18 +104,30 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
     }
 
     private fun ask(q: String) {
-        conversation.messages.add(Message(true, q))
-        val r = Brain.reply(q)
-        conversation.messages.add(Message(false, r))
-        conversation.title = q.take(40)
-        conversation.updated = System.currentTimeMillis()
-        store.save(conversation)
-        answer.text = r
-        if (answer.visibility != View.VISIBLE) {
-            answer.visibility = View.VISIBLE
-            answer.alpha = 0f
-            answer.translationY = Theme.dp(context, 12f)
-            answer.animate().alpha(1f).translationY(0f).setDuration(280).setInterpolator(spring).start()
+        val conv = conversation
+        conv.messages.add(Message(true, q))
+        conv.title = q.take(40)
+        conv.updated = System.currentTimeMillis()
+        store.save(conv)
+        // La réponse s'écrit dans le Dot : le panneau s'efface, l'écran reste libre
+        DotLink.send(context, conv, "", done = false)
+        val app = context.applicationContext
+        close()
+        // Le Dot reçoit le texte mot à mot, au rythme de l'écriture (au plus ~8 fois par seconde)
+        var sent = ""
+        var sentAt = 0L
+        lateinit var tw: Typewriter
+        tw = Typewriter(0xFFFFFFFF.toInt(), onText = {
+            val now = android.os.SystemClock.uptimeMillis()
+            val p = tw.plain()
+            if (p != sent && now - sentAt > 120) { sent = p; sentAt = now; DotLink.send(app, conv, p, done = false) }
+        }) { DotLink.send(app, conv, conv.messages.lastOrNull()?.text.orEmpty(), done = true) }
+        tw.start()
+        Llm.ask(app, conv, q, onPartial = { tw.update(it) }) { r ->
+            conv.messages.add(Message(false, r))
+            conv.updated = System.currentTimeMillis()
+            Store(app).save(conv)
+            tw.finish(r)
         }
     }
 

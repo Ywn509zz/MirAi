@@ -13,7 +13,14 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
+    ndkVersion = "29.0.14206865"
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" }
+    }
+    // bibliothèque native gardée non compressée dans l'APK : chargée telle quelle par le processus Bluetooth
+    packaging { jniLibs { useLegacyPackaging = false } }
 
     buildTypes {
         release {

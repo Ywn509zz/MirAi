@@ -9,6 +9,7 @@ import com.mirai.dynamicdot.dot.log
 import com.mirai.dynamicdot.dot.dlog
 import com.mirai.dynamicdot.glass.SystemGlassHooks
 import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.IXposedHookZygoteInit
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedHelpers
@@ -21,7 +22,18 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  * LineageOS et One UI) : on attend juste que l'application SystemUI ait fini
  * son onCreate, puis on ajoute notre propre fenêtre depuis son processus.
  */
-class Entry : IXposedHookLoadPackage {
+class Entry : IXposedHookLoadPackage, IXposedHookZygoteInit {
+
+    override fun initZygote(sp: IXposedHookZygoteInit.StartupParam) { modulePath = sp.modulePath }
+
+    /** AirPods : correctif natif dans le processus Bluetooth (canal de contrôle d'Apple, passage iPhone/Android). */
+    private fun loadBluetoothFix() {
+        val abi = android.os.Build.SUPPORTED_ABIS.first()
+        try {
+            System.load("$modulePath!/lib/$abi/libmirai_bt.so")
+            log("Bluetooth : correctif AirPods chargé")
+        } catch (t: Throwable) { log("Bluetooth : correctif AirPods impossible : $t") }
+    }
 
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
         when (lp.packageName) {
@@ -35,6 +47,11 @@ class Entry : IXposedHookLoadPackage {
                 // L'Edge lighting de Samsung tourne dans son propre processus
                 "$SYSTEMUI:edgelighting" -> InterruptHooks.installEdgeLighting(lp.classLoader)
             }
+
+            "com.android.bluetooth" -> if (lp.processName == lp.packageName) loadBluetoothFix()
+
+            // Paramètres One UI : entrée « MirAi » sur la page d'accueil
+            "com.android.settings" -> if (lp.processName == lp.packageName) SettingsHooks.install(lp.classLoader)
 
             // Launcher (Trebuchet sur LineageOS, Pixel Launcher dans la VM) : animations des apps
             // One UI Home : seulement la fermeture vers le Dot
@@ -155,5 +172,6 @@ class Entry : IXposedHookLoadPackage {
         const val SELF = "com.mirai.dynamicdot"
         const val SYSTEMUI = "com.android.systemui"
         @Volatile private var started = false
+        @Volatile var modulePath = ""
     }
 }

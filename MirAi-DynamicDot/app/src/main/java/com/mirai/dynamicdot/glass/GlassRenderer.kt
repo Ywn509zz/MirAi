@@ -29,7 +29,11 @@ class GlassRenderer(private val density: Float) {
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private var shaderBitmap: Bitmap? = null
-    private var lastKey: String? = null
+    private var lastKey = 0L
+    private var recorded = false
+    private var recW = 0; private var recH = 0
+    private var ox = 0f; private var oy = 0f
+    private var locX = Int.MIN_VALUE; private var locY = Int.MIN_VALUE
 
     /**
      * @param area zone dessinée (pilule + bulle éventuelle), en coordonnées de la vue
@@ -58,9 +62,14 @@ class GlassRenderer(private val density: Float) {
         val r = min(radius, ph / 2f)
         // Petite pilule : on resserre l'épaisseur du bord et la déformation
         val bevel = min(18f * density, min(pill.width(), ph) * 0.45f)
-        val refract = s.refraction / 100f * min(26f * density, ph * 0.6f)
-        val key = "${area.left.toInt()}|${area.top.toInt()}|${w.toInt()}|${h.toInt()}|${pill.left.toInt()}|${pill.width().toInt()}|${ph.toInt()}|${r.toInt()}|" +
-            "${sec?.left?.toInt()}|${sec?.width()?.toInt()}|${sec?.height()?.toInt()}|${radii?.joinToString(",") { it.toInt().toString() }}|$s"
+        val refract = s.refraction / 100f * min(40f * density, ph * 0.75f)
+        // Clé numérique (pas de chaîne à chaque image) : l'effet n'est recréé que si la forme ou les réglages changent
+        var key = 17L
+        fun mix(v: Float) { key = key * 31 + v.toInt() }
+        mix(area.left); mix(area.top); mix(w); mix(h); mix(pill.left); mix(pill.width()); mix(ph); mix(r)
+        sec?.let { mix(it.left); mix(it.width()); mix(it.height()) }
+        radii?.forEach { mix(it) }
+        key = key * 31 + System.identityHashCode(s)
 
         if (key != lastKey) {
             try {
@@ -71,16 +80,24 @@ class GlassRenderer(private val density: Float) {
             lastKey = key
         }
 
-        val recW = (w + 2 * margin).toInt(); val recH = (h + 2 * margin).toInt()
+        recW = (w + 2 * margin).toInt(); recH = (h + 2 * margin).toInt()
         node.setPosition(
             (area.left - margin).toInt(), (area.top - margin).toInt(),
             (area.left - margin).toInt() + recW, (area.top - margin).toInt() + recH
         )
+        // Origine du nœud = point écran (vue + zone - marge)
+        locX = viewOnScreen[0]; locY = viewOnScreen[1]
+        ox = viewOnScreen[0] + area.left - margin
+        oy = viewOnScreen[1] + area.top - margin
+        record(backdrop, backdropRect)
+        canvas.drawRenderNode(node)
+        return true
+    }
+
+    /** Enregistre le fond (texture GPU) dans le nœud : quelques commandes, rien d'autre n'est redessiné. */
+    private fun record(backdrop: Bitmap, backdropRect: Rect) {
         val rc = node.beginRecording(recW, recH)
         try {
-            // Origine du nœud = point écran (vue + zone - marge)
-            val ox = viewOnScreen[0] + area.left - margin
-            val oy = viewOnScreen[1] + area.top - margin
             // La capture peut être plus petite que la pilule pendant qu'elle grandit :
             // on étire ses bords (CLAMP) plutôt que de laisser du noir
             if (backdrop !== shaderBitmap) {
@@ -97,7 +114,18 @@ class GlassRenderer(private val density: Float) {
         } finally {
             node.endRecording()
         }
-        canvas.drawRenderNode(node)
+        recorded = true
+    }
+
+    /**
+     * Nouvelle capture du fond : on remplace seulement la texture dans le nœud déjà placé.
+     * La vue n'a pas à se redessiner (le volet One UI entier non plus). false si rien n'est encore placé.
+     */
+    fun refresh(backdrop: Bitmap, backdropRect: Rect, viewOnScreen: IntArray): Boolean {
+        if (!recorded || broken || recW <= 0) return false
+        // la vue a bougé depuis : il faut la redessiner (nouvelle position de la lentille)
+        if (viewOnScreen[0] != locX || viewOnScreen[1] != locY) return false
+        record(backdrop, backdropRect)
         return true
     }
 

@@ -66,11 +66,43 @@ data class ChargeInfo(val kind: Kind, val level: Int) {
     enum class Kind { PLUGGED, UNPLUGGED, LOW }
 }
 
+/** Événement passager montré dans la pilule : écouteurs connectés, mode de sonnerie. */
+data class FlashInfo(val kind: Kind, val label: String, val level: Int = -1) {
+    enum class Kind { HEADPHONES, RING, VIBRATE, SILENT, LISTEN }
+}
+
+/** Navigation en cours (Google Maps, Waze) : prochaine direction. */
+data class NavInfo(
+    val key: String,
+    val distance: String,
+    val instruction: String,
+    val arrow: Bitmap?,
+    val content: PendingIntent?,
+)
+
+/** Balise des AirPods (boîtier ouvert) : batteries en %, -1 si inconnue. */
+data class CaseInfo(
+    val left: Int, val right: Int, val case: Int,
+    val leftCharging: Boolean, val rightCharging: Boolean, val caseCharging: Boolean,
+    val connected: Boolean,
+)
+
+/** Enregistrement de l'écran en cours. */
+data class RecInfo(val key: String, val whenMs: Long, val content: PendingIntent?, val stop: PendingIntent?)
+
 enum class Mode(val expanded: Boolean) {
     IDLE(false),
     AUTH(false),
-    COMPACT_MEDIA(false), COMPACT_TIMER(false), COMPACT_CALL(false),
-    EXP_MEDIA(true), EXP_TIMER(true), EXP_CALL(true), EXP_CALL_IN(true),
+    COMPACT_MEDIA(false), COMPACT_TIMER(false), COMPACT_CALL(false), COMPACT_NAV(false), COMPACT_REC(false),
+    EXP_MEDIA(true), EXP_TIMER(true), EXP_CALL(true), EXP_CALL_IN(true), EXP_NAV(true), EXP_REC(true),
+    /** Écouteurs connectés, passage en silencieux ou vibreur : pilule élargie un instant. */
+    FLASH(false),
+    /** Réponse de Sōma (bouton latéral) : elle s'écrit dans le Dot ; tirer vers le bas ouvre l'app. */
+    SOMA(true),
+    /** AirPods : batterie de chaque écouteur et du boîtier, modes d'écoute. */
+    EXP_PODS(true),
+    /** Boîtier des AirPods ouvert près du téléphone : fenêtre façon iPhone (batteries, Connecter). */
+    CASE(true),
     ALERT(true),
     /** Chargeur branché ou retiré, batterie faible : pilule élargie quelques secondes. */
     CHARGE(false),
@@ -79,7 +111,7 @@ enum class Mode(val expanded: Boolean) {
     /** Réveil ou minuteur qui sonne (téléphone déverrouillé ; verrouillé, One UI garde son écran). */
     ALARM(true);
 
-    val compact get() = this == COMPACT_MEDIA || this == COMPACT_TIMER || this == COMPACT_CALL
+    val compact get() = this == COMPACT_MEDIA || this == COMPACT_TIMER || this == COMPACT_CALL || this == COMPACT_NAV || this == COMPACT_REC
 }
 
 /** Couleurs MirAi (mêmes que la page de présentation). */
