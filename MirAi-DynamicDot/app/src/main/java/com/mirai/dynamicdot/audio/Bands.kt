@@ -24,14 +24,14 @@ class Bands {
     private val lo = floatArrayOf(20f, 60f, 190f, 500f, 1500f, 5000f)
     private val hi = floatArrayOf(60f, 190f, 500f, 1500f, 5000f, 16000f)
     /** Correction de pente : la musique a naturellement beaucoup moins d'énergie dans les aigus. */
-    private val tilt = floatArrayOf(-3f, -2f, 0f, 0.5f, 1f, 2f)
+    private val tilt = floatArrayOf(-1.5f, -1f, 0f, 0.5f, 1f, 2f)
     /** Part du mouvement (temps forts) face à la puissance, et vitesse de l'enveloppe, par barre. */
-    private val moveShare = floatArrayOf(0.32f, 0.32f, 0.35f, 0.35f, 0.38f, 0.45f)
+    private val moveShare = floatArrayOf(0.4f, 0.38f, 0.35f, 0.35f, 0.38f, 0.45f)
     private val envSpeed = floatArrayOf(0.4f, 0.45f, 0.3f, 0.25f, 0.3f, 0.4f)
     /** Poids de l'attaque (montée brutale d'une capture à l'autre). */
-    private val punch = floatArrayOf(0.008f, 0.012f, 0f, 0f, 0.01f, 0.02f)
-    /** Barres vives (peu lissées) : les aigus. */
-    private val sharp = booleanArrayOf(false, false, false, false, false, true)
+    private val punch = floatArrayOf(0.012f, 0.018f, 0f, 0f, 0.01f, 0.02f)
+    /** Barres vives (peu lissées) : infrabasses, boum, aigus. */
+    private val sharp = booleanArrayOf(true, true, false, false, false, true)
 
     private val prev = FloatArray(N)
     private val last = FloatArray(N)
