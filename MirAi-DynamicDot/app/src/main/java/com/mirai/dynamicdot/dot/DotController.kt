@@ -2171,27 +2171,30 @@ class DotController(val app: Application) {
         } catch (t: Throwable) { log("audio spatial : $t"); null }
     }
 
-    private fun spatialOn(): Boolean = try {
-        val sp = app.getSystemService(android.media.AudioManager::class.java).spatializer
-        val a = spatialAttrs()
-        dolbyOn ?: (a != null && (sp.javaClass.getMethod("getCompatibleAudioDevices").invoke(sp) as List<*>).any { it == a } && sp.isEnabled)
-    } catch (_: Throwable) { dolbyOn ?: false }
+    /** Gardé dans les réglages globaux : l'état survit à un redémarrage de l'interface système. */
+    private fun spatialOn(): Boolean = dolbyOn ?: try {
+        android.provider.Settings.Global.getInt(app.contentResolver, "mirai_pods_spatial", 0) == 1
+    } catch (_: Throwable) { false }
 
+    /**
+     * Audio spatial = Dolby Atmos de Samsung en profil « Film » (le plus enveloppant ; 0 auto, 1 film,
+     * 2 musique, 3 voix, 4 jeu). Le spatialiseur d'Android, lui, ne traite que le multicanal et,
+     * s'il est actif, l'app Son de Samsung coupe Dolby : on le retire donc pour les AirPods.
+     */
     private fun setSpatial(on: Boolean) {
         try {
             val sp = app.getSystemService(android.media.AudioManager::class.java).spatializer
-            val a = spatialAttrs() ?: return
-            val cls = Class.forName("android.media.AudioDeviceAttributes")
-            sp.javaClass.getMethod(if (on) "addCompatibleAudioDevice" else "removeCompatibleAudioDevice", cls).invoke(sp, a)
-            if (on) sp.javaClass.getMethod("setEnabled", Boolean::class.javaPrimitiveType).invoke(sp, true)
-            log("AirPods : audio spatial ${if (on) "activé" else "coupé"} (disponible : ${sp.isAvailable})")
-        } catch (t: Throwable) { log("audio spatial impossible : $t") }
-        // Le spatialiseur d'Android ne traite que le multicanal (5.1…) : pour la musique stéréo,
-        // Samsung passe par Dolby Atmos, piloté par ce paramètre audio (comme sa tuile « Dolby Atmos »)
+            spatialAttrs()?.let { a ->
+                val cls = Class.forName("android.media.AudioDeviceAttributes")
+                sp.javaClass.getMethod("removeCompatibleAudioDevice", cls).invoke(sp, a)
+            }
+        } catch (t: Throwable) { dlog("spatialiseur Android : $t") }
         try {
-            app.getSystemService(android.media.AudioManager::class.java).setParameters("g_effect_dolby_enable=${if (on) 1 else 0}")
+            app.getSystemService(android.media.AudioManager::class.java)
+                .setParameters(if (on) "g_effect_dolby_enable=1;g_effect_dolby_profile=1" else "g_effect_dolby_enable=0")
             dolbyOn = on
-            log("AirPods : Dolby Atmos ${if (on) "activé" else "coupé"} (stéréo spatialisée)")
+            try { android.provider.Settings.Global.putInt(app.contentResolver, "mirai_pods_spatial", if (on) 1 else 0) } catch (_: Throwable) {}
+            log("AirPods : audio spatial ${if (on) "activé (Dolby Atmos, profil Film)" else "coupé"}")
         } catch (t: Throwable) { log("Dolby Atmos impossible : $t") }
     }
 
