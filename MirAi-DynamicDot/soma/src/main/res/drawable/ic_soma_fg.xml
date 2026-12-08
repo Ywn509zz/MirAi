@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sōma : un croissant de lune (Soma est la lune) qui berce une petite orbe de lumière -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="2" android:translateY="-3">
+        <path android:pathData="M44.79,33.82 A24,24 0 1,0 73.23,66.04 A21.5,21.5 0 1,1 44.79,33.82 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="34" android:startY="80" android:endX="62" android:endY="30">
+                    <item android:offset="0" android:color="#FFFFC59A" />
+                    <item android:offset="0.4" android:color="#FFFF8FC2" />
+                    <item android:offset="0.75" android:color="#FFA57BFF" />
+                    <item android:offset="1" android:color="#FF6E9BFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M63,36.5a10.5,10.5 0 1,0 0.01,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="63" android:centerY="47" android:gradientRadius="10.5">
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.28" android:color="#FFF3ECFF" />
+                    <item android:offset="0.45" android:color="#8CC9B6FF" />
+                    <item android:offset="1" android:color="#008E6BFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

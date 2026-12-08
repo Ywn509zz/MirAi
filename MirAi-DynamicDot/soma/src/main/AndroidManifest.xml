@@ -3,7 +3,8 @@
 
     <application
         android:label="Sōma"
-        android:icon="@drawable/ic_soma"
+        android:icon="@mipmap/ic_soma"
+        android:roundIcon="@mipmap/ic_soma"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <!-- L'app : discuter avec Sōma, et en faire l'assistant du téléphone -->

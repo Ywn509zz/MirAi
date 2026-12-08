@@ -30,7 +30,11 @@ class Entry : IXposedHookLoadPackage {
                 XC_MethodReplacement.returnConstant(true)
             )
 
-            SYSTEMUI -> if (lp.processName == SYSTEMUI) hookSystemUi(lp.classLoader)
+            SYSTEMUI -> when (lp.processName) {
+                SYSTEMUI -> hookSystemUi(lp.classLoader)
+                // L'Edge lighting de Samsung tourne dans son propre processus
+                "$SYSTEMUI:edgelighting" -> InterruptHooks.installEdgeLighting(lp.classLoader)
+            }
 
             // Launcher (Trebuchet sur LineageOS, Pixel Launcher dans la VM) : animations des apps
             // One UI Home : seulement la fermeture vers le Dot
@@ -68,6 +72,8 @@ class Entry : IXposedHookLoadPackage {
         log("chargé dans SystemUI")
         // Verre liquide de l'interface système (volet, bannières, réglages rapides, volume, menu)
         SystemGlassHooks.install(cl)
+        // Bulles, plein écran et pastille de charge du système : remplacés par le Dot
+        try { InterruptHooks.install(cl) } catch (t: Throwable) { log("accroches des alertes indisponibles : $t") }
         // Reconnaissance faciale : le Dot joue son animation seulement quand le système cherche un visage
         val face = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) { DotController.instance?.onFaceAuth() }

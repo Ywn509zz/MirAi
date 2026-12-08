@@ -161,7 +161,7 @@ class Geometry(ctx: Context, wm: WindowManager) {
  * Le Dynamic Dot. Tourne dans le processus SystemUI : fenêtre système,
  * écoute des notifications, état et rendu.
  */
-class DotController(private val app: Application) {
+class DotController(val app: Application) {
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var ctx: Context
@@ -184,6 +184,7 @@ class DotController(private val app: Application) {
     private var timer: TimerInfo? = null
     private var alert: AlertInfo? = null
     private var charge: ChargeInfo? = null
+    private var alarm: AlarmInfo? = null
     private var userExpanded = false
     private val seen = HashMap<String, String>()
 
@@ -211,7 +212,7 @@ class DotController(private val app: Application) {
         // l'écran verrouillé cache aussi la barre d'état : le Dot y reste (cadenas, Face ID)
         // caméra avant utilisée : One UI noircit le tour de la caméra, le Dot reste par-dessus (avec le point vert)
         // l'accueil One UI cache la barre d'état en paysage : ce n'est pas du plein écran, le Dot reste
-        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
+        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.TORCH && mode != Mode.ALARM && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
         pill.animate().cancel()
         pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
         lp.flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -314,6 +315,7 @@ class DotController(private val app: Application) {
         watchGlassSettings()
         watchScreen()
         watchBattery()
+        watchTorch()
         watchControl()
     }
 
@@ -798,6 +800,7 @@ class DotController(private val app: Application) {
         seen.remove(k)
         if (call?.key == k) call = null
         if (timer?.key == k) timer = null
+        if (alarm?.key == k) alarm = null
         if (alert?.key == k) alert = null
         if (mediaKey == k) clearMedia()
         render()
@@ -819,6 +822,7 @@ class DotController(private val app: Application) {
         when {
             token != null -> onMedia(sbn, token)
             isCall -> onCall(sbn, title)
+            DotPolicy.isRinging(sbn) -> onAlarm(sbn, title, text)
             ongoing && ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) -> onTimer(sbn, title)
             initial -> seen[sbn.key] = title + "\u0000" + text
             else -> maybeAlert(sbn, map, title, text)
@@ -854,7 +858,8 @@ class DotController(private val app: Application) {
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
             ?: n?.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull()
-            ?: media?.art
+            // l'ancienne pochette seulement pour le même morceau (au changement, le titre arrive avant l'image)
+            ?: media?.art?.takeIf { media?.title == title && media?.artist == artist }
         val state = c.playbackState?.state
         val playing = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
         if (!playing && media?.playing != false) pausedAt = SystemClock.uptimeMillis()
@@ -910,6 +915,21 @@ class DotController(private val app: Application) {
         if (!incoming) userExpanded = false
     }
 
+    private fun onAlarm(sbn: StatusBarNotification, title: String, text: String) {
+        val n = sbn.notification
+        alarm = AlarmInfo(
+            key = sbn.key,
+            title = title.ifBlank { appLabel(sbn.packageName) },
+            text = text,
+            content = n.contentIntent,
+            actions = n.actions.orEmpty().take(2).mapNotNull { a ->
+                val t = a.title?.toString() ?: return@mapNotNull null
+                val pi = a.actionIntent ?: return@mapNotNull null
+                t to pi
+            },
+        )
+    }
+
     private fun onTimer(sbn: StatusBarNotification, title: String) {
         val n = sbn.notification
         actPkg[Act.TIMER] = sbn.packageName
@@ -939,6 +959,9 @@ class DotController(private val app: Application) {
         if (n.flags and skipFlags != 0) return
         if (n.category in QUIET_CATEGORIES) return
         if (title.isBlank()) return
+        // Seulement les messages des apps de discussion (aperçu + réponse directe) : pas Snapchat, Pinterest…
+        if (!DotPolicy.isMessage(n)) return
+        if (sbn.key == repliedKey && SystemClock.uptimeMillis() - repliedAt < 8000) return
         if (map != null) {
             val r = NotificationListenerService.Ranking()
             if (map.getRanking(sbn.key, r)) {
@@ -948,12 +971,78 @@ class DotController(private val app: Application) {
         }
         val large = n.getLargeIcon()?.loadDrawable(app)
         val icon: Drawable? = large ?: n.smallIcon?.loadDrawable(app)?.mutate()?.also { it.setTint(Color.WHITE) }
-        alert = AlertInfo(sbn.key, icon, large != null, title, text, n.contentIntent)
+        val ra = n.actions.orEmpty().sortedByDescending { it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY }
+            .firstOrNull { a -> a.remoteInputs.orEmpty().any { it.allowFreeFormInput } }
+        if (replying) return // on ne remplace pas un message auquel on est en train de répondre
+        alert = AlertInfo(sbn.key, icon, large != null, title, text, n.contentIntent,
+            app = appLabel(sbn.packageName), reply = ra?.actionIntent, inputs = ra?.remoteInputs)
         main.removeCallbacks(alertEnd)
-        main.postDelayed(alertEnd, scaled(ALERT_MS))
+        main.postDelayed(alertEnd, scaled(if (ra != null) ALERT_REPLY_MS else ALERT_MS))
     }
 
     private val alertEnd = Runnable { alert = null; render() }
+
+    // ---------------------------------------------------------------- réponse directe
+
+    private var replying = false
+    private var repliedKey: String? = null
+    private var repliedAt = 0L
+
+    /** « Répondre » : le bandeau s'agrandit, un champ prend le clavier (la fenêtre du Dot devient focalisable). */
+    /** Répondre demande un téléphone déverrouillé (comme les notifications de One UI). */
+    private fun canReply() = alert?.reply != null && !locked
+
+    private fun startReply() {
+        if (!canReply()) return
+        replying = true
+        main.removeCallbacks(alertEnd)
+        main.postDelayed(alertEnd, 90_000)
+        setFocusable(true)
+        render()
+    }
+
+    private fun endReply() {
+        if (!replying) return
+        replying = false
+        replyField?.let { f -> ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(f.windowToken, 0) }
+        replyField = null
+        setFocusable(false)
+    }
+
+    private fun setFocusable(on: Boolean) {
+        val nf = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        lp.flags = if (on) lp.flags and nf.inv() else lp.flags or nf
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+            (if (on) WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE else 0)
+        if (host.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
+    }
+
+    private fun sendReply(textIn: String) {
+        val a = alert ?: return
+        val msg = textIn.trim()
+        val pi = a.reply; val inputs = a.inputs
+        if (msg.isEmpty() || pi == null || inputs == null) return
+        try {
+            val results = android.os.Bundle()
+            inputs.filter { it.allowFreeFormInput }.forEach { results.putCharSequence(it.resultKey, msg) }
+            val fill = android.content.Intent().addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
+            android.app.RemoteInput.addResultsToIntent(inputs, fill, results)
+            android.app.RemoteInput.setResultsSource(fill, android.app.RemoteInput.SOURCE_FREE_FORM_INPUT)
+            pi.send(app, 0, fill)
+            log("Dot : réponse envoyée à ${a.app}")
+            repliedKey = a.key; repliedAt = SystemClock.uptimeMillis()
+            endReply()
+            // petit retour : « Envoyé », puis le Dot se referme
+            alert = a.copy(title = "Envoyé", text = msg, reply = null, inputs = null)
+            main.removeCallbacks(alertEnd); main.postDelayed(alertEnd, scaled(1400))
+        } catch (t: Throwable) {
+            log("Dot : réponse non envoyée : $t")
+            endReply(); alert = null
+        }
+        render()
+    }
+
+    private var replyField: android.widget.EditText? = null
 
     private fun findAction(n: Notification, words: List<String>): PendingIntent? =
         n.actions?.firstOrNull { a ->
@@ -981,7 +1070,9 @@ class DotController(private val app: Application) {
                 }
                 if (pi != null) { launchFromDot(pi); return } else { userExpanded = true; bumpCollapse() }
             }
+            mode == Mode.ALERT && replying -> {}
             mode == Mode.ALERT -> { alert?.content?.let(::fire); alert = null }
+            mode == Mode.ALARM -> alarm?.content?.let(::fire)
             mode == Mode.EXP_CALL_IN -> call?.content?.let(::fire)
             mode == Mode.EXP_MEDIA -> { mediaContent?.let(::fire); userExpanded = false }
             mode == Mode.EXP_TIMER -> { timer?.content?.let(::fire); userExpanded = false }
@@ -1062,7 +1153,7 @@ class DotController(private val app: Application) {
 
     /** Toucher ailleurs que sur le Dot déplié : il se réduit (sauf appel entrant, qui attend une réponse). */
     fun onOutsideTouch() {
-        if (!mode.expanded || mode == Mode.EXP_CALL_IN) return
+        if (!mode.expanded || mode == Mode.EXP_CALL_IN || replying) return
         main.post { alert = null; userExpanded = false; focus = null; render() }
     }
 
@@ -1156,6 +1247,7 @@ class DotController(private val app: Application) {
     private val actPkg = HashMap<Act, String>()
     @Volatile private var foreground = ""
     private var locked = false
+    val isLocked get() = locked
 
     /** App au premier plan (accroche sur CommandQueue) : son activité quitte le Dot tant qu'elle est ouverte. */
     fun onForegroundApp(pkg: String?, early: Boolean = false) = main.post {
@@ -1294,8 +1386,11 @@ class DotController(private val app: Application) {
     private fun secondaryAct(): Act? { val p = primaryAct(); return activities().firstOrNull { it != p } }
 
     private fun decide(): Mode {
-        call?.let { if (it.incoming) return Mode.EXP_CALL_IN }
+        // écran verrouillé : One UI garde son plein écran d'appel et de réveil, le Dot reste discret
+        call?.let { if (it.incoming && !locked) return Mode.EXP_CALL_IN }
+        if (alarm != null && !locked) return Mode.ALARM
         if (charge != null) return Mode.CHARGE
+        if (torch != null) return Mode.TORCH
         if (auth != null) return Mode.AUTH
         if (alert != null) return Mode.ALERT
         val top = when (primaryAct()) {
@@ -1317,10 +1412,12 @@ class DotController(private val app: Application) {
         Mode.IDLE -> "idle|$locked|$frontCam|$lockOpened"
         Mode.AUTH -> "auth"
         Mode.CHARGE -> "charge|${charge?.kind}|${charge?.level}"
-        Mode.COMPACT_MEDIA, Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}|${media?.art != null}"
+        Mode.TORCH -> "torch|$torch"
+        Mode.ALARM -> "alarm|${alarm?.key}|${alarm?.title}|${alarm?.text}"
+        Mode.COMPACT_MEDIA, Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}"
         Mode.COMPACT_TIMER, Mode.EXP_TIMER -> "$m|${timer?.key}|${timer?.whenMs}|${timer?.label}|${timer?.actions?.map { it.first }}"
         Mode.COMPACT_CALL, Mode.EXP_CALL, Mode.EXP_CALL_IN -> "$m|${call?.name}|${call?.whenMs}|${call?.showTimer}"
-        Mode.ALERT -> "$m|${alert?.key}|${alert?.title}|${alert?.text}"
+        Mode.ALERT -> "$m|${alert?.key}|${alert?.title}|${alert?.text}|${canReply()}|$replying"
     }
 
     private fun sizeOf(m: Mode): Pair<Int, Int> = when (m) {
@@ -1329,8 +1426,15 @@ class DotController(private val app: Application) {
         Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
         Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL -> geo.compactW to geo.compactH
         Mode.CHARGE -> min(geo.compactW + dp(72), geo.expW) to geo.compactH
+        Mode.TORCH -> min(geo.compactW + dp(56), geo.expW) to geo.compactH
+        Mode.ALARM -> geo.expW to geo.contentTop + dp(54 + 12 + 44 + 18)
+        Mode.ALERT -> geo.expW to geo.contentTop + dp(ALERT_BODY + 16) + when {
+            replying -> dp(10 + 46)
+            canReply() -> dp(10 + 40)
+            else -> 0
+        }
         Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(140)
-        Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN, Mode.ALERT -> geo.expW to geo.contentTop + dp(66)
+        Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN -> geo.expW to geo.contentTop + dp(66)
     }
 
     /** La caméra avant sert (appli ou reconnaissance faciale) : la pilule couvre l'anneau noir de One UI. */
@@ -1339,6 +1443,9 @@ class DotController(private val app: Application) {
 
     private fun radiusOf(m: Mode, h: Int): Float = if (m.expanded) dp(30).toFloat() else h / 2f
 
+    private var shownTrack: String? = null
+    private var prevPressedAt = 0L
+
     private fun render() {
         if (!::pill.isInitialized) return
         // En paysage le Dot reste en haut, centré (la caméra est alors sur le côté) : Geometry s'adapte
@@ -1346,6 +1453,7 @@ class DotController(private val app: Application) {
         checkGeometry()
 
         val m = decide()
+        if (replying && m != Mode.ALERT) endReply()
         val sig = signatureOf(m)
         val same = m == mode && sig == signature
 
@@ -1365,6 +1473,13 @@ class DotController(private val app: Application) {
         val tB = SystemClock.uptimeMillis()
         // Flou de mouvement quand le Dot se déplie ou se replie (vidéo 19h06)
         val blur = mode.expanded != m.expanded && mode != Mode.IDLE && m != Mode.IDLE
+        // Nouveau morceau dans le même affichage : glissement de la pochette et petite pulsation
+        val track = media?.let { it.title + "\u0000" + it.artist }
+        if (m == mode && (m == Mode.COMPACT_MEDIA || m == Mode.EXP_MEDIA) && shownTrack != null && track != shownTrack) {
+            pill.trackShift = if (SystemClock.uptimeMillis() - prevPressedAt < 3000) -1 else 1
+            pill.nudge(if (m == Mode.EXP_MEDIA) 0.02f else 0.05f)
+        }
+        shownTrack = if (m == Mode.COMPACT_MEDIA || m == Mode.EXP_MEDIA) track else null
         mode = m
         signature = sig
         // Sur un écran à caméra, le point caché sous la caméra reste touchable (il rouvre ce qui a été écarté)
@@ -1473,9 +1588,30 @@ class DotController(private val app: Application) {
         auth?.let { authView?.phase = it }
         pill.setRim(rimFor(mode))
         if (alert?.key == PREVIEW_KEY) previewText?.text = alert?.text
+        // Pochette arrivée après le titre (ou changée) : fondu sur place, sans rejouer la transition
+        val art = media?.art
+        val prevArt = shownArt
+        if (art !== prevArt && artViews.isNotEmpty() && !(art != null && prevArt != null && !prevArt.isRecycled && art.sameAs(prevArt))) {
+            shownArt = art
+            val tint = accent()
+            eqViews.forEach { e ->
+                android.animation.ValueAnimator.ofArgb(e.color, tint).apply { duration = 320; addUpdateListener { e.color = it.animatedValue as Int } }.start()
+            }
+            artViews.forEach { v ->
+                v.animate().cancel()
+                v.animate().alpha(0.2f).setDuration(110).withEndAction {
+                    if (art != null) v.setImageBitmap(art) else v.setImageDrawable(null)
+                    v.animate().alpha(1f).setDuration(220).start()
+                }.start()
+            }
+        }
     }
 
+    private val artViews = ArrayList<ImageView>()
+    private var shownArt: Bitmap? = null
+
     private fun build(m: Mode, w: Int, h: Int): View? {
+        artViews.clear()
         playBtn = null
         eqViews.clear()
         previewText = null
@@ -1491,7 +1627,7 @@ class DotController(private val app: Application) {
             // visage à gauche, cadenas à droite (il s'ouvrira au déverrouillage)
             Mode.AUTH -> compact(AuthView(ctx).also { authView = it; it.phase = auth ?: AuthView.Phase.SCAN },
                 LockView(ctx).also { lockView = it }.apply { minimumWidth = dp(19); minimumHeight = dp(19) })
-            Mode.COMPACT_MEDIA -> compact(roundImage(media?.art, null, 6), eq())
+            Mode.COMPACT_MEDIA -> compact(roundImage(media?.art, null, 6).also { artViews += it; shownArt = media?.art }, eq())
             Mode.COMPACT_TIMER -> compact(
                 glyph(Glyph.Kind.TIMER, Palette.ORANGE),
                 chrono(timer!!.whenMs, timer!!.countDown, 14f, Palette.ORANGE)
@@ -1507,6 +1643,8 @@ class DotController(private val app: Application) {
             Mode.EXP_CALL -> callPanel(incoming = false)
             Mode.ALERT -> alertPanel()
             Mode.CHARGE -> chargePill()
+            Mode.TORCH -> torchPill()
+            Mode.ALARM -> alarmPanel()
         }
     }
 
@@ -1530,6 +1668,44 @@ class DotController(private val app: Application) {
         right.addView(BatteryView(ctx, c), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
         f.addView(right, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(14) })
         return f
+    }
+
+    private fun torchPill(): View {
+        val on = torch == true
+        val f = FrameLayout(ctx)
+        f.addView(TorchView(ctx, on), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(12) })
+        f.addView(text(if (on) "Allumée" else "Éteinte", 13f, if (on) 0xFFFFD60A.toInt() else Palette.MUTED, bold = true),
+            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(16) })
+        return f
+    }
+
+    // ---------------------------------------------------------------- lampe torche
+
+    /** true = vient de s'allumer, false = vient de s'éteindre, null = rien à montrer. */
+    private var torch: Boolean? = null
+    private var torchOn: Boolean? = null
+    private val torchEnd = Runnable { torch = null; render() }
+
+    private fun watchTorch() {
+        try {
+            val cm = app.getSystemService(android.hardware.camera2.CameraManager::class.java)
+            cm.registerTorchCallback(object : android.hardware.camera2.CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(id: String, enabled: Boolean) {
+                    main.post {
+                        val was = torchOn
+                        torchOn = enabled
+                        if (was == null && !enabled) return@post // premier état, lampe éteinte : rien à montrer
+                        if (was == enabled) return@post
+                        log("Dot : lampe ${if (enabled) "allumée" else "éteinte"}")
+                        torch = enabled
+                        main.removeCallbacks(torchEnd)
+                        main.postDelayed(torchEnd, scaled(if (enabled) 2200 else 1500))
+                        render()
+                        pill.nudge(0.05f)
+                    }
+                }
+            }, main)
+        } catch (t: Throwable) { log("lampe torche non suivie : $t") }
     }
 
     // ---------------------------------------------------------------- contenus
@@ -1575,7 +1751,7 @@ class DotController(private val app: Application) {
         val m = media
         val p = panel()
         val top = row()
-        top.add(roundImage(m?.art, null, 12), dp(52))
+        top.add(roundImage(m?.art, null, 12).also { artViews += it; shownArt = m?.art }, dp(52))
         top.add(column(
             text(m?.title ?: "", 15f, Palette.WHITE, bold = true),
             text(m?.artist ?: "", 13f, Palette.MUTED)
@@ -1593,7 +1769,7 @@ class DotController(private val app: Application) {
         }.apply { color = accent() }, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
 
         val controls = row().apply { gravity = Gravity.CENTER }
-        val prev = button(Glyph.Kind.PREV, dp(40)) { mediaController?.transportControls?.skipToPrevious() }
+        val prev = button(Glyph.Kind.PREV, dp(40)) { prevPressedAt = SystemClock.uptimeMillis(); mediaController?.transportControls?.skipToPrevious() }
         val play = button(Glyph.Kind.PLAY, dp(48)) {
             val c = mediaController?.transportControls ?: return@button
             if (media?.playing == true) c.pause() else c.play()
@@ -1643,22 +1819,119 @@ class DotController(private val app: Application) {
         return p
     }
 
+    /** Réveil qui sonne : nom, détail, et ses deux boutons (Répéter, Arrêter). */
+    private fun alarmPanel(): View {
+        val a = alarm!!
+        val p = panel().apply { setPadding(dp(16), geo.contentTop, dp(16), dp(18)) }
+        val r = row()
+        r.add(glyph(Glyph.Kind.TIMER, Palette.ORANGE, bg = 0x33FFB224), dp(44))
+        r.add(column(text(a.title, 16f, Palette.WHITE, bold = true), text(a.text.ifBlank { clockNow() }, 13f, Palette.MUTED)), weight = 1f, start = dp(12))
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        val b = row()
+        a.actions.forEachIndexed { i, (label, pi) ->
+            val primary = i == a.actions.lastIndex
+            b.addView(pillButton(label, if (primary) Palette.ORANGE else Palette.CHIP, if (primary) Palette.PILL else Palette.WHITE) { fire(pi) },
+                LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (i > 0) marginStart = dp(10) })
+        }
+        p.addView(b, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+        return p
+    }
+
+    private fun clockNow(): String = android.text.format.DateFormat.getTimeFormat(app).format(java.util.Date())
+
+    private fun pillButton(label: String, bg: Int, fg: Int, onClick: () -> Unit) = TextView(ctx).apply {
+        text = label; textSize = 15f; setTextColor(fg); gravity = Gravity.CENTER; maxLines = 1
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(bg) }
+        isClickable = true; setOnClickListener { onClick() }
+    }
+
+    /**
+     * Bandeau de message : photo (ou icône de l'app), expéditeur, app, aperçu sur deux lignes,
+     * et « Répondre » quand l'app propose la réponse directe.
+     */
     private fun alertPanel(): View {
         val a = alert!!
-        val p = panel()
-        val r = row()
-        val icon = if (a.iconIsAppIcon) roundImage(null, a.icon, 12)
+        val p = panel().apply { setPadding(dp(16), geo.contentTop, dp(16), dp(16)) }
+        val r = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val icon = if (a.iconIsAppIcon) roundImage(null, a.icon, 21)
         else ImageView(ctx).apply {
             setImageDrawable(a.icon)
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Palette.CHIP) }
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
         }
-        r.add(icon, dp(42))
-        val body = text(a.text, 13f, Palette.MUTED).apply { maxLines = 2 }
+        r.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
+        val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        head.addView(text(a.title, 15f, Palette.WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        val meta = if (a.title == "Envoyé") "" else listOf(a.app, "maintenant").filter { it.isNotBlank() }.joinToString(" · ")
+        head.addView(text(meta, 11.5f, 0x8CFFFFFF.toInt()), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        val body = text(a.text, 13.5f, 0xE0FFFFFF.toInt()).apply { maxLines = 2; setLineSpacing(0f, 1.08f) }
         if (a.key == PREVIEW_KEY) previewText = body
-        r.add(column(text(a.title, 15f, Palette.WHITE, bold = true), body), weight = 1f, start = dp(12))
-        p.addView(r, LinearLayout.LayoutParams(-1, dp(54)))
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(head, LinearLayout.LayoutParams(-1, -2))
+            addView(body, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+        }
+        r.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        p.addView(r, LinearLayout.LayoutParams(-1, dp(ALERT_BODY)))
+        when {
+            replying -> p.addView(replyRow(a), LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            canReply() -> p.addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+                background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0x1FFFFFFF) }
+                addView(ImageView(ctx).apply { setImageDrawable(Glyph(Glyph.Kind.REPLY, Palette.WHITE)) }, LinearLayout.LayoutParams(dp(18), dp(18)))
+                addView(text("Répondre", 14f, Palette.WHITE, bold = true), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                isClickable = true; setOnClickListener { startReply() }
+            }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(10) })
+        }
         return p
+    }
+
+    /** Champ de réponse et bouton d'envoi (le clavier s'ouvre tout seul). */
+    private fun replyRow(a: AlertInfo): View {
+        val r = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val send = ImageView(ctx).apply {
+            setImageDrawable(Glyph(Glyph.Kind.SEND, Palette.WHITE))
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.ELECTRIC) }
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            alpha = 0.4f
+        }
+        val field = android.widget.EditText(ctx).apply {
+            hint = "Message${if (a.title.isNotBlank()) " à " + a.title else ""}"
+            setHintTextColor(0x73FFFFFF); setTextColor(Palette.WHITE); textSize = 15f
+            maxLines = 1; isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            background = GradientDrawable().apply { cornerRadius = dp(23).toFloat(); setColor(0x1FFFFFFF) }
+            setPadding(dp(18), 0, dp(18), 0)
+            setOnEditorActionListener { v, _, _ -> sendReply(v.text.toString()); true }
+            setOnKeyListener { _, code, e ->
+                if (code == android.view.KeyEvent.KEYCODE_BACK && e.action == android.view.KeyEvent.ACTION_UP) {
+                    endReply(); alert = null; render(); true
+                } else false
+            }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    send.animate().alpha(if (e.isNullOrBlank()) 0.4f else 1f).setDuration(140).start()
+                    // on écrit : le bandeau reste ouvert
+                    main.removeCallbacks(alertEnd); main.postDelayed(alertEnd, 90_000)
+                }
+            })
+        }
+        send.isClickable = true
+        send.setOnClickListener { sendReply(field.text.toString()) }
+        r.addView(field, LinearLayout.LayoutParams(0, -1, 1f))
+        r.addView(send, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(8) })
+        replyField = field
+        field.postDelayed({
+            if (replyField !== field) return@postDelayed
+            field.requestFocus()
+            ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(field, 0)
+            field.windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        }, 180)
+        return r
     }
 
     // ---------------------------------------------------------------- briques
@@ -1786,6 +2059,8 @@ class DotController(private val app: Application) {
         // TYPE_NAVIGATION_BAR_PANEL (FIRST_SYSTEM_WINDOW + 24), caché dans le SDK public
         const val WINDOW_TYPE = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 24
         const val ALERT_MS = 4500L
+        const val ALERT_REPLY_MS = 6500L
+        const val ALERT_BODY = 58
         /** Seuil de batterie faible annoncé par le Dot. */
         const val LOW_LEVEL = 20
         const val EXPANDED_MS = 6000L

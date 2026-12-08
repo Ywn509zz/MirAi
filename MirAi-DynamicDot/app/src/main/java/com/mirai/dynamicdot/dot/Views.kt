@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RenderEffect
+import android.graphics.RadialGradient
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.ColorFilter
@@ -206,19 +207,21 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         // grandit depuis un peu plus petit avec un léger rebond, pendant que la forme s'étire.
         // Flou de mouvement sur le contenu (HyperOS) : l'ancien se floute en partant, le nouveau arrive flou et se précise.
         val maxBlur = 9f * density
+        // Changement de morceau : l'ancien glisse d'un côté, le nouveau arrive de l'autre (1 = suivant, -1 = précédent)
+        val shift = trackShift * 16f * density; trackShift = 0
         current?.let { old ->
-            old.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setStartDelay(0).setDuration(130)
+            old.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).translationX(-shift).setStartDelay(0).setDuration(if (shift != 0f) 200 else 130)
                 .setInterpolator(android.view.animation.AccelerateInterpolator())
                 .setUpdateListener { a -> blurView(old, maxBlur * a.animatedFraction) }
                 .withEndAction { removeView(old) }.start()
         }
         current = content
         content?.let { v ->
-            v.alpha = 0f; v.scaleX = 0.94f; v.scaleY = 0.94f
+            v.alpha = 0f; v.scaleX = 0.94f; v.scaleY = 0.94f; v.translationX = shift
             blurView(v, maxBlur)
             addView(v, LayoutParams(tw, th, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = if (nextTop >= 0) nextTop else geo.top })
-            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(40).setDuration(280)
-                .setInterpolator(android.view.animation.DecelerateInterpolator(1.4f))
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setStartDelay(if (shift != 0f) 90 else 40).setDuration(if (shift != 0f) 420 else 280)
+                .setInterpolator(if (shift != 0f) Spring(7.0, 0.72) else android.view.animation.DecelerateInterpolator(1.4f))
                 .setUpdateListener { a -> blurView(v, maxBlur * (1f - a.animatedFraction).let { it * it }) }
                 .withEndAction { blurView(v, 0f) }.start()
         }
@@ -229,8 +232,9 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         // ce qui donne l'étirement caractéristique de la forme.
         // retour d'une app : rebond franc (iOS) ; sinon le ressort habituel, plus sage
         val bouncy = bouncyNext; bouncyNext = false
-        val springW = if (bouncy) Spring(6.2, 0.52) else Spring(5.8, 0.76)
-        val springH = if (bouncy) Spring(6.8, 0.6) else Spring(6.4, 0.86)
+        // un peu de rebond en plus partout (léger dépassement, une seule oscillation)
+        val springW = if (bouncy) Spring(6.2, 0.52) else Spring(5.8, 0.68)
+        val springH = if (bouncy) Spring(6.8, 0.6) else Spring(6.4, 0.78)
         c.boostRefresh(900)
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 680
@@ -309,6 +313,24 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
                 v?.let { c -> val a = it.animatedFraction; c.alpha = c.alpha + (1f - c.alpha) * a; c.scaleX = c.scaleX + (1f - c.scaleX) * a; c.scaleY = c.scaleX; blurView(c, 0f) }
                 invalidate()
             }
+            start()
+        }
+    }
+
+    /** Prochain [morph] : transition de changement de morceau (1 suivant, -1 précédent, 0 aucune). */
+    var trackShift = 0
+
+    /** Petite pulsation de la forme (changement de morceau, lampe torche) : +[amount] puis retour en ressort. */
+    fun nudge(amount: Float = 0.04f) {
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 460
+            addUpdateListener {
+                val f = it.animatedFraction
+                val k = (sin(f * Math.PI * 1.6) * exp(-4.0 * f)).toFloat()
+                pivotX = width / 2f; pivotY = top0() + ph / 2f
+                scaleX = 1f + amount * k; scaleY = 1f + amount * 1.3f * k
+            }
+            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(a: Animator) { scaleX = 1f; scaleY = 1f } })
             start()
         }
     }
@@ -639,13 +661,14 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         lastFrame = now
         val live = AudioLevels.bands()
         for (i in 0 until n) {
-            if (live != null) target[i] = 0.18f + 0.82f * live[i]
+            // amplitude un peu resserrée et mouvement plus posé (moins nerveux)
+            if (live != null) target[i] = 0.26f + 0.64f * live[i]
             else if (now >= nextPick[i]) {
-                target[i] = 0.22f + 0.78f * rnd.nextFloat().let { it * it * 0.6f + it * 0.4f }
-                nextPick[i] = now + 90 + rnd.nextInt(170)
+                target[i] = 0.28f + 0.6f * rnd.nextFloat().let { it * it * 0.6f + it * 0.4f }
+                nextPick[i] = now + 150 + rnd.nextInt(220)
             }
-            // montée vive, descente plus douce (comme un vumètre), indépendante de la fréquence d'affichage
-            val k = if (target[i] > level[i]) 0.022f else 0.010f
+            // montée assez vive, descente douce (comme un vumètre), indépendante de la fréquence d'affichage
+            val k = if (target[i] > level[i]) 0.013f else 0.0065f
             val a = 1f - exp(-k * dt)
             level[i] += (target[i] - level[i]) * a
         }
@@ -668,7 +691,7 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
 
 /** Pictogrammes dessinés au trait : pas de ressources à charger dans SystemUI. */
 class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
-    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, LOCK }
+    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, LOCK, SEND, REPLY }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = glyphColor
@@ -750,6 +773,25 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
                 // corps
                 p.style = Paint.Style.FILL
                 c.drawRoundRect(cx - s * .32f, cy - s * .04f, cx + s * .32f, cy + s * .42f, s * .08f, s * .08f, p)
+            }
+            Kind.SEND -> {
+                // flèche vers le haut (envoyer)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .12f
+                c.drawLine(cx, cy + s * .3f, cx, cy - s * .28f, p)
+                c.drawLine(cx - s * .24f, cy - s * .05f, cx, cy - s * .3f, p)
+                c.drawLine(cx + s * .24f, cy - s * .05f, cx, cy - s * .3f, p)
+            }
+            Kind.REPLY -> {
+                // flèche de réponse : crochet vers la gauche
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = s * .1f
+                c.drawPath(Path().apply {
+                    moveTo(cx + s * .32f, cy + s * .26f)
+                    cubicTo(cx + s * .32f, cy - s * .08f, cx + s * .1f, cy - s * .12f, cx - s * .3f, cy - s * .12f)
+                }, p)
+                c.drawLine(cx - s * .3f, cy - s * .12f, cx - s * .08f, cy - s * .34f, p)
+                c.drawLine(cx - s * .3f, cy - s * .12f, cx - s * .08f, cy + s * .1f, p)
             }
         }
     }
@@ -1018,5 +1060,60 @@ class BatteryView(ctx: Context, private val info: ChargeInfo) : View(ctx) {
             c.drawPath(bolt, p)
             p.alpha = 255
         }
+    }
+}
+
+/**
+ * Lampe torche, façon iOS : une petite lampe dont le faisceau s'ouvre en éventail (allumée)
+ * ou se replie et s'éteint (éteinte).
+ */
+class TorchView(ctx: Context, private val on: Boolean) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var beam = if (on) 0f else 1f
+
+    init {
+        ValueAnimator.ofFloat(beam, if (on) 1f else 0f).apply {
+            startDelay = 120; duration = if (on) 620 else 360
+            interpolator = if (on) Spring(8.0, 0.62) else android.view.animation.AccelerateInterpolator(1.5f)
+            addUpdateListener { beam = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val s = min(width, height).toFloat()
+        val cx = width / 2f; val cy = height / 2f
+        c.save()
+        c.rotate(-35f, cx, cy)
+        // faisceau : éventail chaud au-dessus de la tête de la lampe
+        val headY = cy - s * .16f
+        if (beam > 0.01f) {
+            val b = beam.coerceAtLeast(0f)
+            glow.shader = RadialGradient(cx, headY, s * .62f * b.coerceAtMost(1.1f),
+                intArrayOf(Color.argb((200 * b.coerceAtMost(1f)).toInt(), 255, 236, 170), Color.argb(0, 255, 214, 120)), null, Shader.TileMode.CLAMP)
+            c.drawPath(Path().apply {
+                moveTo(cx - s * .12f, headY)
+                lineTo(cx - s * .38f * b, headY - s * .52f * b)
+                quadTo(cx, headY - s * .66f * b, cx + s * .38f * b, headY - s * .52f * b)
+                lineTo(cx + s * .12f, headY)
+                close()
+            }, glow)
+        }
+        // corps de la lampe
+        val col = if (on) Color.rgb(255, 214, 10) else Color.WHITE
+        p.color = col
+        p.style = Paint.Style.FILL
+        c.drawPath(Path().apply {           // tête évasée
+            moveTo(cx - s * .17f, headY)
+            lineTo(cx + s * .17f, headY)
+            lineTo(cx + s * .1f, headY + s * .14f)
+            lineTo(cx - s * .1f, headY + s * .14f)
+            close()
+        }, p)
+        c.drawRoundRect(cx - s * .1f, headY + s * .17f, cx + s * .1f, cy + s * .42f, s * .04f, s * .04f, p)
+        p.color = Color.BLACK
+        c.drawCircle(cx, cy + s * .14f, s * .035f, p)
+        c.restore()
     }
 }

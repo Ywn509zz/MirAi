@@ -47,6 +47,18 @@ data class AlertInfo(
     val title: String,
     val text: String,
     val content: PendingIntent?,
+    val app: String = "",
+    /** Réponse directe (action « Répondre » de l'app) : null si l'app ne la propose pas. */
+    val reply: PendingIntent? = null,
+    val inputs: Array<android.app.RemoteInput>? = null,
+)
+
+data class AlarmInfo(
+    val key: String,
+    val title: String,
+    val text: String,
+    val content: PendingIntent?,
+    val actions: List<Pair<String, PendingIntent>>,
 )
 
 /** Événement de batterie montré par le Dot. */
@@ -61,7 +73,11 @@ enum class Mode(val expanded: Boolean) {
     EXP_MEDIA(true), EXP_TIMER(true), EXP_CALL(true), EXP_CALL_IN(true),
     ALERT(true),
     /** Chargeur branché ou retiré, batterie faible : pilule élargie quelques secondes. */
-    CHARGE(false);
+    CHARGE(false),
+    /** Lampe torche allumée ou éteinte : pilule élargie un instant, faisceau animé. */
+    TORCH(false),
+    /** Réveil ou minuteur qui sonne (téléphone déverrouillé ; verrouillé, One UI garde son écran). */
+    ALARM(true);
 
     val compact get() = this == COMPACT_MEDIA || this == COMPACT_TIMER || this == COMPACT_CALL
 }

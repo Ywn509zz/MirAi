@@ -30,6 +30,7 @@ object TestFeeds {
     private const val ID_CALL = 11
     private const val ID_TIMER = 12
     private const val ID_NOTIF = 13
+    private const val ID_ALARM = 14
 
     const val A_ANSWER = "com.mirai.dynamicdot.ANSWER"
     const val A_DECLINE = "com.mirai.dynamicdot.DECLINE"
@@ -38,6 +39,8 @@ object TestFeeds {
     const val A_PLAY = "com.mirai.dynamicdot.PLAY"
     const val A_NEXT = "com.mirai.dynamicdot.NEXT"
     const val A_PREV = "com.mirai.dynamicdot.PREV"
+    const val A_REPLY = "com.mirai.dynamicdot.REPLY"
+    const val A_STOP_ALARM = "com.mirai.dynamicdot.STOP_ALARM"
 
     private val tracks = listOf("Lumière lente" to "Aoi", "Marée haute" to "Kiso", "Rin" to "Sōma")
     private var track = 0
@@ -68,13 +71,37 @@ object TestFeeds {
         PendingIntent.FLAG_IMMUTABLE
     )
 
+    /** Message comme ceux des apps de discussion : aperçu, et « Répondre » directement depuis la notification. */
     fun notification(c: Context) {
+        val me = Person.Builder().setName("Moi").build()
+        val reply = Notification.Action.Builder(null as Icon?, "Répondre", PendingIntent.getBroadcast(c, 77, Intent(A_REPLY).setClass(c, TestActionReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .addRemoteInput(android.app.RemoteInput.Builder("reply").setLabel("Répondre").build())
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            .build()
         nm(c).notify(ID_NOTIF, Notification.Builder(c, CH_ALERT)
             .setSmallIcon(R.drawable.ic_dot)
             .setContentTitle("Camille")
             .setContentText("On se retrouve à 19h devant le cinéma ?")
+            .setStyle(Notification.MessagingStyle(me).addMessage("On se retrouve à 19h devant le cinéma ?", System.currentTimeMillis(), caller()))
+            .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(openApp(c))
+            .addAction(reply)
             .setAutoCancel(true)
+            .build())
+    }
+
+    /** Réveil qui sonne (plein écran demandé, comme l'Horloge). */
+    fun alarm(c: Context) {
+        nm(c).notify(ID_ALARM, Notification.Builder(c, CH_CALL)
+            .setSmallIcon(R.drawable.ic_dot)
+            .setContentTitle("Réveil")
+            .setContentText("7:30 · Cours")
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setFullScreenIntent(callScreen(c), true)
+            .setContentIntent(openApp(c))
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null as Icon?, "Répéter", pi(c, A_STOP_ALARM)).build())
+            .addAction(Notification.Action.Builder(null as Icon?, "Arrêter", pi(c, A_STOP_ALARM)).build())
             .build())
     }
 
@@ -125,6 +152,8 @@ object TestFeeds {
 
     fun endCall(c: Context) = nm(c).cancel(ID_CALL)
     fun stopTimer(c: Context) = nm(c).cancel(ID_TIMER)
+    fun stopAlarm(c: Context) = nm(c).cancel(ID_ALARM)
+    fun clearMessage(c: Context) = nm(c).cancel(ID_NOTIF)
 
     fun startMusic(c: Context) {
         val app = c.applicationContext
@@ -208,12 +237,19 @@ class TestActionReceiver : BroadcastReceiver() {
             TestFeeds.A_ANSWER -> TestFeeds.ongoingCall(c)
             TestFeeds.A_DECLINE, TestFeeds.A_HANG_UP -> TestFeeds.endCall(c)
             TestFeeds.A_STOP_TIMER -> TestFeeds.stopTimer(c)
+            TestFeeds.A_STOP_ALARM -> TestFeeds.stopAlarm(c)
+            TestFeeds.A_REPLY -> {
+                val txt = android.app.RemoteInput.getResultsFromIntent(i)?.getCharSequence("reply")
+                android.util.Log.i("MiraiDot", "test : réponse reçue « $txt »")
+                TestFeeds.clearMessage(c)
+            }
             TestFeeds.A_PLAY, TestFeeds.A_NEXT, TestFeeds.A_PREV -> TestFeeds.control(c, a)
             // Démo et tests automatiques (adb) : non exporté, seul le système/root peut l'envoyer
             "com.mirai.dynamicdot.TEST_MUSIC" -> TestFeeds.startMusic(c)
             "com.mirai.dynamicdot.TEST_TIMER" -> TestFeeds.timer(c, 120)
             "com.mirai.dynamicdot.TEST_CALL" -> TestFeeds.incomingCall(c)
             "com.mirai.dynamicdot.TEST_MESSAGE" -> TestFeeds.notification(c)
+            "com.mirai.dynamicdot.TEST_ALARM" -> TestFeeds.alarm(c)
             "com.mirai.dynamicdot.TEST_STOP" -> TestFeeds.stopAll(c)
         }
     }
