@@ -7,8 +7,8 @@ import kotlin.math.sin
 
 /**
  * Transforme le son joué (forme d'onde du Visualizer, 8 bits) en 6 bandes 0..1, de gauche à droite :
- * infrabasses (~20–60 Hz), « boum » de la grosse caisse (60–190 Hz), basses et bas-médiums (190–500 Hz),
- * médiums, voix (500 Hz–1,5 kHz), hauts-médiums (1,5–5 kHz), aigus (5–16 kHz : cymbales, charleston).
+ * infrabasses (~20–60 Hz), « boum » de la grosse caisse (60–120 Hz), bas-médiums (300–800 Hz),
+ * médiums, voix (800 Hz–2,5 kHz), hauts-médiums (2,5–7 kHz), aigus (7–16 kHz : cymbales, charleston).
  *
  * Android ne donne que des tranches de ~21 ms (1024 échantillons) : on ne distingue pas mieux que ~47 Hz,
  * donc la barre des infrabasses est la toute première case de la FFT (le continu est retiré avant).
@@ -21,15 +21,15 @@ import kotlin.math.sin
  * et son pic récents) et l'attaque : les graves sautent sur chaque « boum », la droite sur chaque cymbale.
  */
 class Bands {
-    private val lo = floatArrayOf(20f, 60f, 190f, 500f, 1500f, 5000f)
-    private val hi = floatArrayOf(60f, 190f, 500f, 1500f, 5000f, 16000f)
+    private val lo = floatArrayOf(20f, 60f, 300f, 800f, 2500f, 7000f)
+    private val hi = floatArrayOf(60f, 120f, 800f, 2500f, 7000f, 16000f)
     /** Correction de pente : la musique a naturellement beaucoup moins d'énergie dans les aigus. */
-    private val tilt = floatArrayOf(-1.5f, -2f, 1f, 1.5f, 2f, 3f)
+    private val tilt = floatArrayOf(-1.5f, -1f, 0f, 0.5f, 1.5f, 3f)
     /** Part du mouvement (temps forts) face à la puissance, et vitesse de l'enveloppe, par barre. */
-    private val moveShare = floatArrayOf(0.4f, 0.33f, 0.42f, 0.42f, 0.45f, 0.52f)
+    private val moveShare = floatArrayOf(0.4f, 0.38f, 0.35f, 0.35f, 0.38f, 0.45f)
     private val envSpeed = floatArrayOf(0.4f, 0.45f, 0.3f, 0.25f, 0.3f, 0.4f)
     /** Poids de l'attaque (montée brutale d'une capture à l'autre). */
-    private val punch = floatArrayOf(0.012f, 0.012f, 0.006f, 0.006f, 0.015f, 0.026f)
+    private val punch = floatArrayOf(0.012f, 0.018f, 0f, 0f, 0.01f, 0.02f)
     /** Barres vives (peu lissées) : infrabasses, boum, aigus. */
     private val sharp = booleanArrayOf(true, true, false, false, false, true)
 
@@ -71,7 +71,7 @@ class Bands {
         val db = FloatArray(N)
         var edge = 1
         for (b in 0 until N) {
-            // cases contiguës, sans recouvrement : chaque barre a au moins une case à elle
+            // sans recouvrement : chaque barre a au moins une case à elle (120–300 Hz n'est pas montré)
             val from = maxOf(edge, Math.round(lo[b] / hzPerBin)).coerceIn(1, half - 1)
             val to = Math.round(hi[b] / hzPerBin).coerceIn(from + 1, half)
             edge = to
@@ -79,7 +79,7 @@ class Bands {
             for (k in from until to) energy += re[k] * re[k] + im[k] * im[k]
             total += energy
             val raw = 10f * log10(energy + 1e-3f) + tilt[b]
-            db[b] = if (sharp[b]) raw * 0.75f + prev[b] * 0.25f else raw * 0.68f + prev[b] * 0.32f
+            db[b] = if (sharp[b]) raw * 0.75f + prev[b] * 0.25f else raw * 0.6f + prev[b] * 0.4f
             prev[b] = raw
         }
         val loud = total > 0.05f

@@ -693,8 +693,8 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
             }
             // ressort vif, à peine sous-amorti : la barre monte franchement, dépasse d'un rien (~3 %) et se pose
             val up = target[i] > level[i]
-            // les aigus sont les plus nerveux, le « boum » le plus posé
-            val edge = when (i) { n - 1 -> 1.2f; 1 -> 1f; else -> 1.08f }
+            // les aigus sont plus nerveux, les graves un peu
+            val edge = if (i == n - 1) 1.15f else if (i <= 1) 1.08f else 1f
             val stiff = (if (up) 380f else 170f) * edge
             val damp = 2f * kotlin.math.sqrt(stiff) * (if (up) 0.8f else 0.9f)
             speed[i] += (stiff * (target[i] - level[i]) - damp * speed[i]) * dt
