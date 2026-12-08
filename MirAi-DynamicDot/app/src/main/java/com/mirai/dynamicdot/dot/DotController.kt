@@ -171,6 +171,7 @@ class DotController(private val app: Application) {
     /** Racine de la fenêtre : contient la pilule, tournée de 90° quand la caméra est sur le côté (paysage). */
     private lateinit var host: android.widget.FrameLayout
     private lateinit var lp: WindowManager.LayoutParams
+    private lateinit var display: Display
     private var listener: DotListener? = null
 
     // État vivant
@@ -182,6 +183,7 @@ class DotController(private val app: Application) {
     private var call: CallInfo? = null
     private var timer: TimerInfo? = null
     private var alert: AlertInfo? = null
+    private var charge: ChargeInfo? = null
     private var userExpanded = false
     private val seen = HashMap<String, String>()
 
@@ -209,7 +211,7 @@ class DotController(private val app: Application) {
         // l'écran verrouillé cache aussi la barre d'état : le Dot y reste (cadenas, Face ID)
         // caméra avant utilisée : One UI noircit le tour de la caméra, le Dot reste par-dessus (avec le point vert)
         // l'accueil One UI cache la barre d'état en paysage : ce n'est pas du plein écran, le Dot reste
-        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
+        val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
         pill.animate().cancel()
         pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
         lp.flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -242,7 +244,7 @@ class DotController(private val app: Application) {
 
     fun start() {
         instance = this
-        val display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val windowCtx = app.createDisplayContext(display).createWindowContext(WINDOW_TYPE, null)
         ctx = ContextThemeWrapper(windowCtx, android.R.style.Theme_DeviceDefault)
         wm = windowCtx.getSystemService(WindowManager::class.java)
@@ -311,6 +313,7 @@ class DotController(private val app: Application) {
         watchFrontCamera()
         watchGlassSettings()
         watchScreen()
+        watchBattery()
         watchControl()
     }
 
@@ -476,6 +479,11 @@ class DotController(private val app: Application) {
             override fun onReceive(c: Context, i: android.content.Intent) {
                 when (i.getStringExtra("what")) {
                     "unlock" -> authDemo()
+                    "charge" -> showCharge(when (i.getStringExtra("kind")) {
+                        "unplugged" -> ChargeInfo.Kind.UNPLUGGED
+                        "low" -> ChargeInfo.Kind.LOW
+                        else -> ChargeInfo.Kind.PLUGGED
+                    }, i.getIntExtra("level", lastLevel.takeIf { it >= 0 } ?: 50))
                     "dump_ui" -> com.mirai.dynamicdot.glass.SystemGlassHooks.dumpAll()
                     "open_notifications" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS)
                     "open_controls" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.CONTROLS)
@@ -572,6 +580,44 @@ class DotController(private val app: Application) {
                 updateCapture()
             }
         }, filter, Context.RECEIVER_EXPORTED)
+    }
+
+    // ---------------------------------------------------------------- batterie
+
+    private var lastLevel = -1
+    private var lastPlugged: Boolean? = null
+    private val chargeEnd = Runnable { charge = null; render() }
+
+    /**
+     * Chargeur branché ou retiré, batterie qui passe à 20 % : un seul signal, l'état de la batterie
+     * (diffusé par le système à chaque changement), comparé au précédent. Le premier ne sert qu'à initialiser.
+     */
+    private fun watchBattery() {
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                val raw = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                if (raw < 0) return
+                val level = (raw * 100f / scale).roundToInt()
+                val plugged = i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
+                val wasPlugged = lastPlugged
+                val wasLevel = lastLevel
+                lastPlugged = plugged; lastLevel = level
+                if (wasPlugged == null) return
+                when {
+                    plugged != wasPlugged -> showCharge(if (plugged) ChargeInfo.Kind.PLUGGED else ChargeInfo.Kind.UNPLUGGED, level)
+                    !plugged && wasLevel > LOW_LEVEL && level <= LOW_LEVEL -> showCharge(ChargeInfo.Kind.LOW, level)
+                }
+            }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_EXPORTED)
+    }
+
+    private fun showCharge(kind: ChargeInfo.Kind, level: Int) {
+        log("Dot : batterie $kind ($level %)")
+        charge = ChargeInfo(kind, level.coerceIn(0, 100))
+        main.removeCallbacks(chargeEnd)
+        main.postDelayed(chargeEnd, scaled(if (kind == ChargeInfo.Kind.LOW) 3200 else 2600))
+        render()
     }
 
     /** Capture le fond seulement quand le verre est réellement visible. */
@@ -673,6 +719,29 @@ class DotController(private val app: Application) {
     }
 
     private fun relayout() {
+        refreshGeometry()
+        render()
+    }
+
+    /**
+     * Écran d'accueil en paysage, écran verrouillé en portrait : au réveil, l'écran tourne pendant que la
+     * reconnaissance faciale démarre. Le Dot se dessinait alors avec les mesures d'avant (coupé, décalé)
+     * jusqu'au recalcul. On compare donc à l'orientation réelle de l'écran avant chaque rendu.
+     */
+    private fun displayLandscape(): Boolean {
+        val p = android.graphics.Point()
+        @Suppress("DEPRECATION") display.getRealSize(p)
+        return p.x > p.y
+    }
+    private var geoRetries = 0
+    private fun checkGeometry() {
+        if (geo.landscape == displayLandscape()) { geoRetries = 0; return }
+        refreshGeometry()
+        // les mesures de la fenêtre arrivent parfois un peu après l'écran : on réessaie brièvement
+        if (geo.landscape != displayLandscape() && geoRetries++ < 10) main.postDelayed({ relayout() }, 60)
+    }
+
+    private fun refreshGeometry() {
         geo = Geometry(ctx, wm)
         log("Dot : orientation ${if (geo.landscape) "paysage" else "portrait"}, caméra côté ${geo.side}, trou ${geo.cutout}, encoche brute ${wm.maximumWindowMetrics.windowInsets.displayCutout}")
         pill.geo = geo
@@ -681,7 +750,6 @@ class DotController(private val app: Application) {
             pill.snapTo(geo.idleW, geo.idleH, geo.idleH / 2f)
             sizeWindow(geo.idleW.toFloat(), geo.idleH.toFloat(), false)
         }
-        render()
     }
 
     private fun registerListener(attempt: Int = 0) {
@@ -1227,6 +1295,7 @@ class DotController(private val app: Application) {
 
     private fun decide(): Mode {
         call?.let { if (it.incoming) return Mode.EXP_CALL_IN }
+        if (charge != null) return Mode.CHARGE
         if (auth != null) return Mode.AUTH
         if (alert != null) return Mode.ALERT
         val top = when (primaryAct()) {
@@ -1247,6 +1316,7 @@ class DotController(private val app: Application) {
     private fun signatureOf(m: Mode): String = if (m == Mode.ALERT && alert?.key == PREVIEW_KEY) "preview" else when (m) {
         Mode.IDLE -> "idle|$locked|$frontCam|$lockOpened"
         Mode.AUTH -> "auth"
+        Mode.CHARGE -> "charge|${charge?.kind}|${charge?.level}"
         Mode.COMPACT_MEDIA, Mode.EXP_MEDIA -> "$m|${media?.title}|${media?.artist}|${media?.art != null}"
         Mode.COMPACT_TIMER, Mode.EXP_TIMER -> "$m|${timer?.key}|${timer?.whenMs}|${timer?.label}|${timer?.actions?.map { it.first }}"
         Mode.COMPACT_CALL, Mode.EXP_CALL, Mode.EXP_CALL_IN -> "$m|${call?.name}|${call?.whenMs}|${call?.showTimer}"
@@ -1258,6 +1328,7 @@ class DotController(private val app: Application) {
         Mode.IDLE -> if (ringMode(m)) geo.idleW to geo.ringH else geo.idleW to geo.idleH
         Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
         Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL -> geo.compactW to geo.compactH
+        Mode.CHARGE -> min(geo.compactW + dp(72), geo.expW) to geo.compactH
         Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(140)
         Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN, Mode.ALERT -> geo.expW to geo.contentTop + dp(66)
     }
@@ -1272,6 +1343,7 @@ class DotController(private val app: Application) {
         if (!::pill.isInitialized) return
         // En paysage le Dot reste en haut, centré (la caméra est alors sur le côté) : Geometry s'adapte
         pill.visibility = View.VISIBLE
+        checkGeometry()
 
         val m = decide()
         val sig = signatureOf(m)
@@ -1434,7 +1506,30 @@ class DotController(private val app: Application) {
             Mode.EXP_CALL_IN -> callPanel(incoming = true)
             Mode.EXP_CALL -> callPanel(incoming = false)
             Mode.ALERT -> alertPanel()
+            Mode.CHARGE -> chargePill()
         }
+    }
+
+    /** Charge : mot à gauche, pourcentage et pile à droite (la caméra reste au milieu, libre). */
+    private fun chargePill(): View {
+        val c = charge ?: ChargeInfo(ChargeInfo.Kind.PLUGGED, 0)
+        val color = when (c.kind) {
+            ChargeInfo.Kind.PLUGGED -> Palette.GREEN
+            ChargeInfo.Kind.LOW -> Palette.RED
+            ChargeInfo.Kind.UNPLUGGED -> Palette.WHITE
+        }
+        val label = when (c.kind) {
+            ChargeInfo.Kind.PLUGGED -> "En charge"
+            ChargeInfo.Kind.LOW -> "Batterie faible"
+            ChargeInfo.Kind.UNPLUGGED -> "Sur batterie"
+        }
+        val f = FrameLayout(ctx)
+        f.addView(text(label, 13f, color, bold = true), FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(16) })
+        val right = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        right.addView(text("${c.level} %", 13f, if (c.kind == ChargeInfo.Kind.UNPLUGGED) Palette.WHITE else color, bold = true).apply { fontFeatureSettings = "tnum" })
+        right.addView(BatteryView(ctx, c), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
+        f.addView(right, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(14) })
+        return f
     }
 
     // ---------------------------------------------------------------- contenus
@@ -1691,6 +1786,8 @@ class DotController(private val app: Application) {
         // TYPE_NAVIGATION_BAR_PANEL (FIRST_SYSTEM_WINDOW + 24), caché dans le SDK public
         const val WINDOW_TYPE = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 24
         const val ALERT_MS = 4500L
+        /** Seuil de batterie faible annoncé par le Dot. */
+        const val LOW_LEVEL = 20
         const val EXPANDED_MS = 6000L
         const val PAUSED_VISIBLE_MS = 15000L
         const val PREVIEW_KEY = "mirai:glass-preview"

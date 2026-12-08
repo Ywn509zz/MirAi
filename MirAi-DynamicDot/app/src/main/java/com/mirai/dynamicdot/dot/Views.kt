@@ -937,3 +937,86 @@ class LockView(ctx: Context) : View(ctx) {
         c.restore()
     }
 }
+
+/**
+ * Pile du Dot. Branchée : elle se remplit jusqu'au niveau en vert et un éclair apparaît.
+ * Retirée : le niveau en blanc, l'éclair s'éteint. Faible : rouge, qui pulse deux fois.
+ */
+class BatteryView(ctx: Context, private val info: ChargeInfo) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND }
+    private val bolt = Path()
+    private val body = RectF()
+    private var fill = if (info.kind == ChargeInfo.Kind.PLUGGED) 0f else info.level / 100f
+    private var boltT = if (info.kind == ChargeInfo.Kind.UNPLUGGED) 1f else 0f
+    private var pulse = 1f
+    private val anims = ArrayList<ValueAnimator>()
+
+    private val color = when (info.kind) {
+        ChargeInfo.Kind.PLUGGED -> Palette.GREEN
+        ChargeInfo.Kind.LOW -> Palette.RED
+        ChargeInfo.Kind.UNPLUGGED -> Palette.WHITE
+    }
+
+    private fun anim(ms: Long, delay: Long, interp: TimeInterpolator?, f: (Float) -> Unit) =
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = ms; startDelay = delay; interp?.let { interpolator = it }
+            addUpdateListener { f(it.animatedValue as Float); invalidate() }
+            anims += this
+        }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val target = info.level / 100f
+        when (info.kind) {
+            ChargeInfo.Kind.PLUGGED -> {
+                anim(900, 120, android.view.animation.DecelerateInterpolator(2f)) { fill = target * it }.start()
+                anim(420, 260, Spring(9.0, 0.5)) { boltT = it }.start()
+            }
+            ChargeInfo.Kind.UNPLUGGED -> anim(380, 200, null) { boltT = 1f - it }.start()
+            ChargeInfo.Kind.LOW -> anim(1400, 200, null) { pulse = 0.55f + 0.45f * cos(it * Math.PI * 4).toFloat().let { c -> (c + 1f) / 2f } }.start()
+        }
+    }
+
+    override fun onDetachedFromWindow() { anims.forEach { it.cancel() }; anims.clear(); super.onDetachedFromWindow() }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val nub = w * 0.08f
+        val sw = 1.3f * d
+        body.set(sw / 2, sw / 2, w - nub - sw, h - sw / 2)
+        val r = h * 0.3f
+        // contour gris discret + embout
+        p.style = Paint.Style.STROKE; p.strokeWidth = sw; p.color = 0x8CFFFFFF.toInt()
+        c.drawRoundRect(body, r, r, p)
+        p.style = Paint.Style.FILL
+        c.drawRoundRect(w - nub - sw * 0.6f, h * 0.33f, w, h * 0.67f, nub * 0.5f, nub * 0.5f, p)
+        // niveau
+        val inset = sw + 1.1f * d
+        val fw = (body.width() - 2 * (inset - sw / 2)) * fill.coerceIn(0f, 1f)
+        if (fw > 0.5f) {
+            p.color = color
+            p.alpha = (255 * pulse).toInt()
+            val ir = (r - inset / 2).coerceAtLeast(1f)
+            c.drawRoundRect(body.left + inset - sw / 2, body.top + inset - sw / 2, body.left + inset - sw / 2 + fw, body.bottom - inset + sw / 2, ir, ir, p)
+            p.alpha = 255
+        }
+        // éclair au centre de la pile (contour noir pour rester lisible sur le vert)
+        if (boltT > 0.01f) {
+            val cx = body.centerX(); val cy = body.centerY(); val s = h * 0.62f * boltT
+            bolt.reset()
+            bolt.moveTo(cx + s * 0.12f, cy - s * 0.62f)
+            bolt.lineTo(cx - s * 0.36f, cy + s * 0.08f)
+            bolt.lineTo(cx - s * 0.02f, cy + s * 0.08f)
+            bolt.lineTo(cx - s * 0.12f, cy + s * 0.62f)
+            bolt.lineTo(cx + s * 0.36f, cy - s * 0.08f)
+            bolt.lineTo(cx + s * 0.02f, cy - s * 0.08f)
+            bolt.close()
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d; p.color = Palette.PILL
+            c.drawPath(bolt, p)
+            p.style = Paint.Style.FILL; p.color = Palette.WHITE; p.alpha = (255 * boltT.coerceAtMost(1f)).toInt()
+            c.drawPath(bolt, p)
+            p.alpha = 255
+        }
+    }
+}

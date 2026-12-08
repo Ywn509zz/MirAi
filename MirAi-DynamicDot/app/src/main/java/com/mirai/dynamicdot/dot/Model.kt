@@ -49,12 +49,19 @@ data class AlertInfo(
     val content: PendingIntent?,
 )
 
+/** Événement de batterie montré par le Dot. */
+data class ChargeInfo(val kind: Kind, val level: Int) {
+    enum class Kind { PLUGGED, UNPLUGGED, LOW }
+}
+
 enum class Mode(val expanded: Boolean) {
     IDLE(false),
     AUTH(false),
     COMPACT_MEDIA(false), COMPACT_TIMER(false), COMPACT_CALL(false),
     EXP_MEDIA(true), EXP_TIMER(true), EXP_CALL(true), EXP_CALL_IN(true),
-    ALERT(true);
+    ALERT(true),
+    /** Chargeur branché ou retiré, batterie faible : pilule élargie quelques secondes. */
+    CHARGE(false);
 
     val compact get() = this == COMPACT_MEDIA || this == COMPACT_TIMER || this == COMPACT_CALL
 }

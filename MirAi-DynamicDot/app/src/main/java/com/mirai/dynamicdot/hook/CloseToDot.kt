@@ -131,6 +131,11 @@ object CloseToDot {
         if (top !in pkgs && recentLeft !in pkgs) return null
         val n = parts[1].split(',').mapNotNull { it.toFloatOrNull() }
         if (n.size < 4) return null
-        return RectF(n[0], n[1], n[2], n[3])
+        // Le launcher garde les proportions de l'icône (carrée) : visée sur toute la largeur du Dot, elle finissait
+        // plus haute que la pilule et une bande colorée dépassait dessous. On vise un carré au centre du Dot,
+        // entièrement caché par la pilule noire : l'app rentre dans le Dot, puis le Dot s'ouvre sur l'activité.
+        val dot = RectF(n[0], n[1], n[2], n[3])
+        val side = dot.height() * 0.8f
+        return RectF(dot.centerX() - side / 2, dot.centerY() - side / 2, dot.centerX() + side / 2, dot.centerY() + side / 2)
     }
 }

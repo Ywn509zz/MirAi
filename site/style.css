@@ -425,6 +425,12 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .glass-band{padding-bottom:0}
 
 /* photos sur de vrais appareils */
+.dot-film{max-width:1180px;margin:56px auto 0;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:40px;align-items:center}
+.dot-film video{display:block;width:100%;aspect-ratio:9/20;border-radius:36px;border:1px solid var(--line);background:#000}
+.dot-film figcaption{display:flex;flex-direction:column;gap:10px;font-size:1rem;line-height:1.55}
+.dot-film figcaption b{font-weight:500;color:var(--white);font-size:1.25rem}
+.dot-film figcaption span{color:var(--muted);max-width:42ch}
+@media (max-width:760px){.dot-film{grid-template-columns:minmax(0,1fr);justify-items:center;text-align:center}.dot-film video{max-width:320px}.dot-film figcaption span{margin:0 auto}}
 .gallery{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 24px;align-items:start}
 .gallery figure{margin:0}
 .gallery img{display:block;width:100%;height:auto;border-radius:24px;border:1px solid var(--line);background:#000}
