@@ -502,6 +502,7 @@ class DotController(val app: Application) {
                     "airpods_state" -> pushPodsState()
                     "airpods_case" -> showCase(CaseInfo(80, 75, 60, false, false, true, connected = podsUp))
                     "airpods_beacon" -> i.getByteArrayExtra("d")?.let { onBeacon(it, i.getIntExtra("rssi", -100)) }
+                    "airpods_low" -> showFlash(FlashInfo(FlashInfo.Kind.PODS_LOW, "Batterie faible", i.getIntExtra("level", 20)), 3200)
                     "headphones" -> showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, i.getStringExtra("name") ?: "Écouteurs", i.getIntExtra("level", -1)), 2600)
                     "nav" -> {
                         nav = if (i.getBooleanExtra("on", true)) NavInfo("test-nav", i.getStringExtra("dist") ?: "200 m", i.getStringExtra("text") ?: "Tourner à droite", null, null) else null
@@ -1141,7 +1142,7 @@ class DotController(val app: Application) {
                 }
                 if (pi != null) { launchFromDot(pi); return } else { userExpanded = true; bumpCollapse() }
             }
-            mode == Mode.FLASH && flash?.kind in setOf(FlashInfo.Kind.HEADPHONES, FlashInfo.Kind.LISTEN) && podsUp -> {
+            mode == Mode.FLASH && flash?.kind in setOf(FlashInfo.Kind.HEADPHONES, FlashInfo.Kind.LISTEN, FlashInfo.Kind.PODS_LOW) && podsUp -> {
                 flash = null; podsOpen = true; bumpPods()
             }
             mode == Mode.EXP_PODS -> { podsOpen = false }
@@ -1617,7 +1618,7 @@ class DotController(val app: Application) {
         Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
         Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL, Mode.COMPACT_REC -> geo.compactW to geo.compactH
         Mode.COMPACT_NAV -> min(geo.compactW + dp(24), geo.expW) to geo.compactH
-        Mode.FLASH -> min(geo.compactW + dp(when (flash?.kind) { FlashInfo.Kind.HEADPHONES -> 64; FlashInfo.Kind.LISTEN -> 120; else -> 84 }), geo.expW) to geo.compactH
+        Mode.FLASH -> min(geo.compactW + dp(when (flash?.kind) { FlashInfo.Kind.HEADPHONES, FlashInfo.Kind.PODS_LOW -> 64; FlashInfo.Kind.LISTEN -> 120; else -> 84 }), geo.expW) to geo.compactH
         Mode.EXP_PODS -> geo.expW to geo.contentTop + dp(44 + 12 + 62 + 10 + 34 + 6)
         Mode.CASE -> geo.expW to geo.contentTop + dp(24 + 12 + 92 + 12 + (if (caseInfo?.connected == true) 0 else 50) + 8)
         Mode.EXP_NAV -> geo.expW to geo.contentTop + dp(76)
@@ -1727,7 +1728,7 @@ class DotController(val app: Application) {
         Act.CALL -> glyph(Glyph.Kind.PHONE, Palette.GREEN)
         Act.MEDIA -> FrameLayout(ctx).apply {
             // petit égaliseur centré dans la bulle
-            addView(EqView(ctx, accent()).also { secEq = it }, FrameLayout.LayoutParams(dp(13), dp(12), Gravity.CENTER))
+            addView(EqView(ctx, accent()).also { secEq = it }, FrameLayout.LayoutParams(dp(18), dp(12), Gravity.CENTER))
         }
     }
 
@@ -1893,6 +1894,7 @@ class DotController(val app: Application) {
         val f = FrameLayout(ctx)
         val (kind, color) = when (fl.kind) {
             FlashInfo.Kind.HEADPHONES -> Glyph.Kind.HEADPHONES to Palette.WHITE
+            FlashInfo.Kind.PODS_LOW -> Glyph.Kind.HEADPHONES to Palette.WHITE
             FlashInfo.Kind.RING -> Glyph.Kind.BELL to Palette.WHITE
             FlashInfo.Kind.VIBRATE -> Glyph.Kind.VIBRATE to Palette.ORANGE
             FlashInfo.Kind.SILENT -> Glyph.Kind.BELL_OFF to Palette.RED
@@ -1908,6 +1910,9 @@ class DotController(val app: Application) {
         val right = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         if (fl.kind == FlashInfo.Kind.LISTEN) {
             right.addView(text(fl.label, 13f, Palette.WHITE, bold = true))
+        } else if (fl.kind == FlashInfo.Kind.PODS_LOW) {
+            right.addView(text("${fl.level} %", 13f, Palette.RED, bold = true).apply { fontFeatureSettings = "tnum" })
+            right.addView(BatteryView(ctx, ChargeInfo(ChargeInfo.Kind.LOW, fl.level)), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
         } else if (fl.kind == FlashInfo.Kind.HEADPHONES && fl.level >= 0) {
             right.addView(text("${fl.level} %", 13f, Palette.WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
             right.addView(BatteryView(ctx, ChargeInfo(ChargeInfo.Kind.UNPLUGGED, fl.level)), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
@@ -2273,6 +2278,28 @@ class DotController(val app: Application) {
         p?.connect(dev)
     }
 
+    /**
+     * AirPods faibles, comme sur l'iPhone : pilule rouge quand l'écouteur le plus bas (porté, hors charge)
+     * passe à 20 %, puis à 10 %. Une seule fois par seuil, jusqu'à ce qu'ils soient rechargés.
+     */
+    private var podsLowAt = 101
+    private fun podsLowAlert(before: AirPodsLink.Battery?, b: AirPodsLink.Battery) {
+        val worn = listOfNotNull(
+            b.left.takeIf { it >= 0 && !b.leftCharging },
+            b.right.takeIf { it >= 0 && !b.rightCharging },
+        )
+        val low = worn.minOrNull() ?: return
+        if (low > 20) { podsLowAt = 101; return }
+        val step = if (low <= 10) 10 else 20
+        // pas au tout premier relevé s'ils étaient déjà faibles en se connectant : la pilule « Connectés » le montre
+        if (before == null) { podsLowAt = step; return }
+        if (step >= podsLowAt) return
+        podsLowAt = step
+        log("AirPods : batterie faible ($low %)")
+        if (::host.isInitialized) host.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        showFlash(FlashInfo(FlashInfo.Kind.PODS_LOW, "Batterie faible", low), 3200)
+    }
+
     private fun podsLink(): AirPodsLink? {
         pods?.let { return it }
         val adapter = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter } catch (_: Throwable) { null } ?: return null
@@ -2290,8 +2317,10 @@ class DotController(val app: Application) {
             }
             override fun onBattery(b: AirPodsLink.Battery) {
                 val first = podsBattery == null
+                val before = podsBattery
                 podsBattery = b
                 pushPodsState()
+                podsLowAlert(before, b)
                 if (first) log("AirPods : batterie G ${b.left} %, D ${b.right} %, boîtier ${b.case} %")
                 val dev = pods?.device
                 if (first && dev != null && flash?.kind == FlashInfo.Kind.HEADPHONES && b.buds >= 0) showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, nameOf(dev), b.buds), 2600)
@@ -2427,7 +2456,7 @@ class DotController(val app: Application) {
             marginStart = dp(5)
         })
         f.addView(right, FrameLayout.LayoutParams(
-            when (right) { is EqView -> dp(20); is LockView -> dp(19); else -> ViewGroup.LayoutParams.WRAP_CONTENT },
+            when (right) { is EqView -> dp(27); is LockView -> dp(19); else -> ViewGroup.LayoutParams.WRAP_CONTENT },
             when (right) { is EqView -> (s * 0.62f).toInt(); is LockView -> dp(19); else -> ViewGroup.LayoutParams.WRAP_CONTENT },
             Gravity.END or Gravity.CENTER_VERTICAL
         ).apply { marginEnd = dp(12) })
@@ -2467,7 +2496,7 @@ class DotController(val app: Application) {
             text(m?.artist ?: "", 13f, Palette.MUTED)
         ), weight = 1f, start = dp(12))
         val e = eq()
-        top.addView(e, LinearLayout.LayoutParams(dp(22), dp(18)).apply { marginStart = dp(10) })
+        top.addView(e, LinearLayout.LayoutParams(dp(30), dp(18)).apply { marginStart = dp(10) })
         p.addView(top, LinearLayout.LayoutParams(-1, dp(52)))
 
         // Barre de progression (blanche sur piste grise), comme dans la vidéo

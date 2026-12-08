@@ -68,7 +68,7 @@ data class ChargeInfo(val kind: Kind, val level: Int) {
 
 /** Événement passager montré dans la pilule : écouteurs connectés, mode de sonnerie. */
 data class FlashInfo(val kind: Kind, val label: String, val level: Int = -1) {
-    enum class Kind { HEADPHONES, RING, VIBRATE, SILENT, LISTEN }
+    enum class Kind { HEADPHONES, RING, VIBRATE, SILENT, LISTEN, PODS_LOW }
 }
 
 /** Navigation en cours (Google Maps, Waze) : prochaine direction. */

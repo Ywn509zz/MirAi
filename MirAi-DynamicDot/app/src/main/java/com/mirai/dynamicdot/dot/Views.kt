@@ -642,7 +642,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
  */
 class EqView(ctx: Context, barColor: Int) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColor }
-    private val n = 4
+    private val n = com.mirai.dynamicdot.audio.Bands.N
     private val level = FloatArray(n) { REST }
     private val speed = FloatArray(n)
     private val target = FloatArray(n) { REST }
@@ -663,7 +663,7 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
             if (!isAttachedToWindow) return
             val moving = step()
             invalidate()
-            // 60 images/s : assez pour un mouvement net, sans suivre l'écran à 120 Hz pour 4 barres
+            // 60 images/s : assez pour un mouvement net, sans suivre l'écran à 120 Hz pour 6 barres
             if (playing || moving) postOnAnimationDelayed(this, 14)
         }
     }
@@ -684,7 +684,7 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         for (i in 0 until n) {
             target[i] = when {
                 !playing -> REST
-                live != null -> MIN + (1f - MIN) * live[i]
+                live != null && i < live.size -> MIN + (1f - MIN) * live[i]
                 now >= nextPick[i] -> {
                     nextPick[i] = now + 180 + rnd.nextInt(260)
                     MIN + (1f - MIN) * rnd.nextFloat().let { it * 0.35f + it * it * 0.65f }
@@ -693,8 +693,8 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
             }
             // ressort vif, à peine sous-amorti : la barre monte franchement, dépasse d'un rien (~3 %) et se pose
             val up = target[i] > level[i]
-            // les barres du bord (grosse caisse, cymbales) sont plus nerveuses
-            val edge = if (i == 0 || i == n - 1) 1.35f else 1f
+            // infrabasses, boum et aigus sont plus nerveux
+            val edge = if (i <= 1 || i == n - 1) 1.35f else 1f
             val stiff = (if (up) 560f else 240f) * edge
             val damp = 2f * kotlin.math.sqrt(stiff) * (if (up) 0.75f else 0.85f)
             speed[i] += (stiff * (target[i] - level[i]) - damp * speed[i]) * dt

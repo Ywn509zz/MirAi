@@ -13,7 +13,7 @@ import android.os.Messenger
 import com.mirai.dynamicdot.audio.Bands
 
 /**
- * Niveau du son joué par le téléphone, en 4 bandes (graves → aigus), pour l'égaliseur du Dot.
+ * Niveau du son joué par le téléphone, en 6 bandes (infrabasses → aigus), pour l'égaliseur du Dot.
  * D'abord Visualizer directement dans SystemUI (One UI le permet) ; sinon (LineageOS) via le
  * service de l'app MirAi, qui a les droits. Si rien ne marche, [bands] renvoie null et
  * l'égaliseur anime seul. Rien n'est enregistré.
@@ -41,16 +41,17 @@ object AudioLevels {
         if (users > 1) return
         if (!localFailed) try {
             val v = Visualizer(0)
-            v.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(512)
+            v.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
             // « tel que joué » : le mode normalisé (par défaut) remet chaque capture au même niveau
             // et écrase les temps forts — les barres restaient figées
             try { v.scalingMode = Visualizer.SCALING_MODE_AS_PLAYED } catch (_: Throwable) {}
             v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                override fun onWaveFormDataCapture(vz: Visualizer?, w: ByteArray?, rate: Int) {}
-                override fun onFftDataCapture(vz: Visualizer?, fft: ByteArray?, rate: Int) {
-                    val (b, loud) = bandsCalc.compute(fft ?: return, rate); push(b, loud)
+                // forme d'onde brute : la FFT est faite par Bands, en précision réelle
+                override fun onWaveFormDataCapture(vz: Visualizer?, w: ByteArray?, rate: Int) {
+                    val (b, loud) = bandsCalc.compute(w ?: return, rate); push(b, loud)
                 }
-            }, Visualizer.getMaxCaptureRate(), false, true)
+                override fun onFftDataCapture(vz: Visualizer?, fft: ByteArray?, rate: Int) {}
+            }, Visualizer.getMaxCaptureRate(), true, false)
             v.enabled = true
             viz = v
             log("égaliseur : son réel capté dans SystemUI")
