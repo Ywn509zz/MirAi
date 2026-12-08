@@ -19,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.mirai.dynamicdot.dot.Glyph
+import com.mirai.dynamicdot.dot.PodsBridge
 
 /** Un composant du centre de contrôle : identifiant, nom, taille en cases (largeur × hauteur). */
 class ModuleSpec(
@@ -40,7 +41,7 @@ object Modules {
         ModuleSpec("connect", "Connexions", 2, 2, Ico.Kind.WIFI) { c, b, s -> ConnectModule(c, b, s) },
         ModuleSpec("media", "Lecteur", 2, 2, Ico.Kind.SPEAKER) { c, b, _ -> MediaModule(c, b) },
         ModuleSpec("brightness", "Luminosité", 1, 2, Ico.Kind.SUN) { c, b, s -> SliderModule(c, b, Ico.Kind.SUN, s::brightness, s::setBrightness) },
-        ModuleSpec("volume", "Volume", 1, 2, Ico.Kind.SPEAKER) { c, b, s -> SliderModule(c, b, Ico.Kind.SPEAKER, s::volume, s::setVolume) },
+        ModuleSpec("volume", "Volume", 1, 2, Ico.Kind.SPEAKER) { c, b, s -> SliderModule(c, b, Ico.Kind.SPEAKER, s::volume, s::setVolume, pods = true) },
         toggle("flashlight", "Lampe", Ico.Kind.FLASHLIGHT, Tone.WHITE, { it.torchOn() }, { s, on -> s.setTorch(on) }),
         toggle("rotation", "Rotation auto", Ico.Kind.ROTATION, Tone.BLUE, { it.rotationOn() }, { s, on -> s.setRotation(on) }),
         toggle("dnd", "Ne pas déranger", Ico.Kind.MOON, Tone.PURPLE, { it.dndOn() }, { s, on -> s.setDnd(on) }),
@@ -100,29 +101,56 @@ class ActionModule(ctx: Context, b: PanelBackdrop, kind: Ico.Kind, run: (View) -
 /** Grand curseur vertical (luminosité, volume) : on glisse n'importe où dessus. */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 class SliderModule(
-    ctx: Context, b: PanelBackdrop, kind: Ico.Kind,
+    ctx: Context, private val b: PanelBackdrop, kind: Ico.Kind,
     private val get: () -> Float, private val set: (Float) -> Unit,
+    /** Curseur de volume : icône des AirPods quand ils sont connectés, appui long = leurs réglages (comme sur iPhone). */
+    private val pods: Boolean = false,
 ) : ModuleView(ctx, b, 0f) {
     private var level = 0.5f
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt() }
     private val ico = Ico(kind, Tone.WHITE)
+    private val podsIco = Glyph(Glyph.Kind.HEADPHONES, Tone.WHITE)
     private val icon = ImageView(ctx).apply { setImageDrawable(ico) }
     private val r = RectF()
+    private val podsListener = { refresh() }
+    private val longPress = Runnable {
+        if (PodsBridge.up) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            PodsSheet.show(this, b)
+        }
+    }
     init {
         addView(icon, LayoutParams(dpi(26f), dpi(26f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(18f) })
-        var y0 = 0f; var l0 = 0f
+        var y0 = 0f; var l0 = 0f; var dragging = false
+        val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
         setOnTouchListener { _, e ->
             if (editing) return@setOnTouchListener false
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { y0 = e.y; l0 = level; parent.requestDisallowInterceptTouchEvent(true) }
-                MotionEvent.ACTION_MOVE -> { level = (l0 + (y0 - e.y) / height).coerceIn(0f, 1f); set(level); show() }
+                MotionEvent.ACTION_DOWN -> {
+                    y0 = e.y; l0 = level; dragging = false; parent.requestDisallowInterceptTouchEvent(true)
+                    if (pods && PodsBridge.up) postDelayed(longPress, 420)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && kotlin.math.abs(e.y - y0) > slop) { dragging = true; removeCallbacks(longPress) }
+                    if (dragging) { level = (l0 + (y0 - e.y) / height).coerceIn(0f, 1f); set(level); show() }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
             }
             true
         }
+        if (pods) PodsBridge.listeners += podsListener
     }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { super.onSizeChanged(w, h, ow, oh); radius = w * 0.42f }
     override fun refresh() { level = get(); show() }
-    private fun show() { ico.setColor(if (level > 0.16f) 0xFF3A3A40.toInt() else Tone.WHITE); invalidate() }
+    override fun release() { if (pods) PodsBridge.listeners -= podsListener }
+    private fun show() {
+        val dark = level > 0.16f
+        val withPods = pods && PodsBridge.up
+        icon.setImageDrawable(if (withPods) podsIco else ico)
+        ico.setColor(if (dark) 0xFF3A3A40.toInt() else Tone.WHITE)
+        podsIco.setTint(if (dark) 0xFF3A3A40.toInt() else Tone.WHITE)
+        invalidate()
+    }
     override fun dispatchDraw(c: Canvas) {
         super.dispatchDraw(c)
         // Remplissage blanc depuis le bas, découpé par la forme arrondie de la boîte
@@ -133,6 +161,103 @@ class SliderModule(
         c.drawRect(r, fill)
         c.restore()
         drawChild(c, icon, drawingTime)
+    }
+}
+
+/**
+ * Réglages des AirPods ouverts depuis le curseur de volume (appui long), comme sur iPhone :
+ * contrôle du bruit (désactivé, réduction du bruit, transparence, adaptatif) et audio spatial.
+ * Se pose par-dessus le centre de contrôle ; toucher à côté le referme.
+ */
+object PodsSheet {
+    private var close: (() -> Unit)? = null
+
+    /** Referme la fenêtre (le volet se ferme). */
+    fun dismiss() { close?.invoke() }
+
+    fun show(anchor: View, backdrop: PanelBackdrop?) {
+        dismiss()
+        val root = anchor.rootView as? FrameLayout ?: (anchor.rootView as? android.view.ViewGroup) ?: return
+        val ctx = anchor.context
+        fun dp(v: Float) = (v * ctx.resources.displayMetrics.density).toInt()
+        val scrim = FrameLayout(ctx).apply { setBackgroundColor(0x66000000); alpha = 0f; isClickable = true }
+        val card: FrameLayout = if (backdrop != null) GlassBox(ctx, backdrop, dp(30f).toFloat()).apply { tint = 0x30FFFFFF }
+        else FrameLayout(ctx).apply {
+            // volet One UI : carte sombre arrondie, dans l'esprit de ses fenêtres de détail
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(30f).toFloat(); setColor(0xF2232329.toInt()) }
+            elevation = dp(12f).toFloat()
+        }
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(18f), dp(20f), dp(20f)) }
+        val title = label(ctx, "AirPods", 17f, Tone.WHITE, weight = 600)
+        val sub = label(ctx, "", 13f, Tone.FAINT)
+        col.addView(title); col.addView(sub)
+
+        col.addView(label(ctx, "Contrôle du bruit", 13f, Tone.FAINT), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18f) })
+        val modes = listOf(1 to "Désactivé", 2 to "Réduction\ndu bruit", 3 to "Transparence", 4 to "Adaptatif")
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val dots = HashMap<Int, ImageView>()
+        for ((m, name) in modes) {
+            val cell = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val ic = ImageView(ctx).apply { setPadding(dp(13f), dp(13f), dp(13f), dp(13f)) }
+            dots[m] = ic
+            cell.addView(ic, LinearLayout.LayoutParams(dp(54f), dp(54f)))
+            cell.addView(label(ctx, name, 11.5f, Tone.SOFT, lines = 2).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6f) })
+            cell.setOnClickListener { PodsBridge.setMode(m) }
+            row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        col.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+
+        val spatialRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val spatialIc = ImageView(ctx).apply { setPadding(dp(13f), dp(13f), dp(13f), dp(13f)) }
+        spatialRow.addView(spatialIc, LinearLayout.LayoutParams(dp(54f), dp(54f)))
+        val spatialTxt = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        spatialTxt.addView(label(ctx, "Audio spatial", 15f, Tone.WHITE, weight = 600))
+        val spatialSub = label(ctx, "", 12.5f, Tone.FAINT)
+        spatialTxt.addView(spatialSub)
+        spatialRow.addView(spatialTxt, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12f) })
+        spatialRow.setOnClickListener { PodsBridge.setSpatial(!PodsBridge.spatial) }
+        col.addView(spatialRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18f) })
+        card.addView(col, FrameLayout.LayoutParams(-1, -2))
+
+        fun circle(on: Boolean) = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(if (on) Tone.WHITE else 0x26FFFFFF)
+        }
+        fun glyph(m: Int) = when (m) { 2 -> Glyph.Kind.ANC; 3 -> Glyph.Kind.TRANSPARENCY; 4 -> Glyph.Kind.ADAPTIVE; else -> Glyph.Kind.NOISE_OFF }
+        val sync = {
+            sub.text = if (PodsBridge.battery >= 0) "Batterie ${PodsBridge.battery} %" else "Connectés"
+            for ((m, ic) in dots) {
+                val on = PodsBridge.mode == m
+                ic.background = circle(on)
+                ic.setImageDrawable(Glyph(glyph(m), if (on) 0xFF202024.toInt() else Tone.WHITE))
+            }
+            spatialIc.background = circle(PodsBridge.spatial)
+            spatialIc.setImageDrawable(Glyph(Glyph.Kind.HEADPHONES, if (PodsBridge.spatial) 0xFF202024.toInt() else Tone.WHITE))
+            spatialSub.text = if (PodsBridge.spatial) "Activé · son en 3D (Dolby)" else "Désactivé"
+            if (!PodsBridge.up) scrim.performClick()
+        }
+        sync()
+        PodsBridge.listeners += sync
+
+        val w = (root.width * 0.9f).toInt().coerceAtMost(dp(420f))
+        scrim.addView(card, FrameLayout.LayoutParams(w, -2, Gravity.CENTER))
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        card.scaleX = 0.9f; card.scaleY = 0.9f
+        val spring = android.view.animation.PathInterpolator(0.2f, 1.25f, 0.35f, 1f)
+        scrim.animate().alpha(1f).setDuration(180).start()
+        card.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(spring).start()
+        scrim.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { PodsBridge.listeners -= sync; close = null }
+        })
+        close = { scrim.performClick() }
+        scrim.setOnClickListener {
+            PodsBridge.listeners -= sync
+            close = null
+            scrim.setOnClickListener(null)
+            card.animate().scaleX(0.92f).scaleY(0.92f).setDuration(160).start()
+            scrim.animate().alpha(0f).setDuration(170).withEndAction { root.removeView(scrim) }.start()
+        }
+        card.isClickable = true // toucher la carte ne la ferme pas
     }
 }
 

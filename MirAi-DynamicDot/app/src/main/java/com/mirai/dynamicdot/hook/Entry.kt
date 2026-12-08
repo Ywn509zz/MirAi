@@ -89,6 +89,7 @@ class Entry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         log("chargé dans SystemUI")
         // Verre liquide de l'interface système (volet, bannières, réglages rapides, volume, menu)
         SystemGlassHooks.install(cl)
+        QsVolumeHooks.install(cl)
         // Bulles, plein écran et pastille de charge du système : remplacés par le Dot
         try { InterruptHooks.install(cl) } catch (t: Throwable) { log("accroches des alertes indisponibles : $t") }
         // Reconnaissance faciale : le Dot joue son animation seulement quand le système cherche un visage

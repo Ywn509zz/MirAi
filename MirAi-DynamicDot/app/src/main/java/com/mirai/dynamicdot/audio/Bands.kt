@@ -5,7 +5,9 @@ import kotlin.math.log10
 
 /**
  * Transforme une FFT (format Visualizer : re/im sur 8 bits) en 4 bandes 0..1 :
- * graves (90–280 Hz), bas-médiums (280 Hz–1 kHz), hauts-médiums (1–4 kHz), aigus (4–16 kHz).
+ * grosse caisse et infrabasses qui grondent (30–200 Hz), bas-médiums (250 Hz–1 kHz), hauts-médiums (1–4 kHz), aigus (5–16 kHz : cymbales, charleston).
+ * Les deux barres du bord sont plus nerveuses : celle de gauche saute sur chaque « boum »,
+ * celle de droite sur chaque coup de cymbale.
  *
  * Chaque barre montre la puissance réelle de sa bande, en décibels comme l'oreille, avec un seul gain
  * automatique pour les quatre (le pic récent, toutes bandes confondues) : beaucoup de basses, la barre
@@ -13,8 +15,14 @@ import kotlin.math.log10
  * la dernière seconde (entre son creux et son pic récents), pour que chaque temps fort se voie.
  */
 class Bands {
-    private val lo = floatArrayOf(90f, 280f, 1000f, 4000f)
-    private val hi = floatArrayOf(280f, 1000f, 4000f, 16000f)
+    private val lo = floatArrayOf(30f, 250f, 1000f, 5000f)
+    private val hi = floatArrayOf(200f, 1000f, 4000f, 16000f)
+    /** Part du mouvement (temps forts) face à la puissance, et vitesse de l'enveloppe, par barre. */
+    private val moveShare = floatArrayOf(0.55f, 0.5f, 0.5f, 0.65f)
+    private val envSpeed = floatArrayOf(0.55f, 0.3f, 0.3f, 0.5f)
+    /** Poids de l'attaque (montée brutale d'une capture à l'autre) : grosse caisse, cymbales. */
+    private val punch = floatArrayOf(0.06f, 0f, 0f, 0.05f)
+    private val last = FloatArray(4)
     /** Correction de pente : la musique a naturellement beaucoup moins d'énergie dans les aigus. */
     private val tilt = floatArrayOf(0f, 0f, 3f, 6f)
     private val envHi = FloatArray(4)
@@ -42,7 +50,8 @@ class Bands {
             }
             if (energy > 4f) loud = true
             val raw = 10f * log10(energy + 1f) + tilt[b]
-            db[b] = raw * 0.7f + prev[b] * 0.3f // léger lissage avec la capture précédente
+            // léger lissage avec la capture précédente (presque aucun sur les bords, plus vifs)
+            db[b] = if (b == 0 || b == 3) raw * 0.88f + prev[b] * 0.12f else raw * 0.7f + prev[b] * 0.3f
             prev[b] = raw
         }
         // gain commun : suit vite le pic, redescend doucement (~3 dB/s à 20 captures/s)
@@ -51,10 +60,12 @@ class Bands {
         for (b in 0 until 4) {
             val level = ((db[b] - (ref - RANGE)) / RANGE).coerceIn(0f, 1f)
             // enveloppe de la bande : pic et creux récents, qui se rejoignent en ~1 s
-            envHi[b] = maxOf(db[b], envHi[b] - 0.3f)
-            envLo[b] = minOf(db[b], envLo[b] + 0.3f)
+            envHi[b] = maxOf(db[b], envHi[b] - envSpeed[b])
+            envLo[b] = minOf(db[b], envLo[b] + envSpeed[b])
             val move = ((db[b] - envLo[b]) / maxOf(envHi[b] - envLo[b], 6f)).coerceIn(0f, 1f)
-            out[b] = (level * 0.5f + move * 0.5f).coerceIn(0f, 1f)
+            val attack = (db[b] - last[b]).coerceAtLeast(0f) * punch[b]
+            last[b] = db[b]
+            out[b] = (level * (1f - moveShare[b]) + move * moveShare[b] + attack).coerceIn(0f, 1f)
         }
         return out.copyOf() to loud
     }

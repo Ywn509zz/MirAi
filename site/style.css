@@ -440,3 +440,8 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .gallery figcaption b{font-weight:500;color:var(--white)}
 .gallery figcaption span{color:var(--muted)}
 @media (max-width:760px){.gallery,.feats{grid-template-columns:minmax(0,1fr)}}
+
+/* Sous-partie d'une bande (AirPods dans le Dot) */
+.band-sub{margin-top:72px}
+.band-sub h3{font-size:clamp(24px,3vw,32px);font-weight:500;color:var(--white);margin:0 0 12px}
+.soma-feats{grid-template-columns:minmax(0,1fr);margin:22px 0 26px;gap:10px}

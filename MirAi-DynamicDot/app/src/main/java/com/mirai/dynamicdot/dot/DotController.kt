@@ -2018,6 +2018,9 @@ class DotController(val app: Application) {
             }
         }, f, Context.RECEIVER_EXPORTED)
         // interface système redémarrée alors que les AirPods étaient déjà connectés
+        PodsBridge.setMode = { m -> withPods { it.setMode(m) }; lastPodsMode = m; main.postDelayed({ pushPodsState(); if (mode == Mode.EXP_PODS || mode == Mode.EXP_MEDIA) render() }, 300) }
+        PodsBridge.setSpatial = { on -> setSpatial(on); pushPodsState(); if (mode == Mode.EXP_PODS) render() }
+        PodsBridge.openPanel = { if (podsUp) { podsOpen = true; bumpPods(); render() } }
         main.postDelayed({ connectedPods()?.let { d -> log("AirPods : déjà connectés, ouverture du canal"); podsLink()?.connect(d) } ?: log("AirPods : aucun connecté au démarrage") }, 2500)
     }
 
@@ -2171,8 +2174,8 @@ class DotController(val app: Application) {
     private fun spatialOn(): Boolean = try {
         val sp = app.getSystemService(android.media.AudioManager::class.java).spatializer
         val a = spatialAttrs()
-        a != null && (sp.javaClass.getMethod("getCompatibleAudioDevices").invoke(sp) as List<*>).any { it == a } && sp.isEnabled
-    } catch (_: Throwable) { false }
+        dolbyOn ?: (a != null && (sp.javaClass.getMethod("getCompatibleAudioDevices").invoke(sp) as List<*>).any { it == a } && sp.isEnabled)
+    } catch (_: Throwable) { dolbyOn ?: false }
 
     private fun setSpatial(on: Boolean) {
         try {
@@ -2183,11 +2186,22 @@ class DotController(val app: Application) {
             if (on) sp.javaClass.getMethod("setEnabled", Boolean::class.javaPrimitiveType).invoke(sp, true)
             log("AirPods : audio spatial ${if (on) "activé" else "coupé"} (disponible : ${sp.isAvailable})")
         } catch (t: Throwable) { log("audio spatial impossible : $t") }
+        // Le spatialiseur d'Android ne traite que le multicanal (5.1…) : pour la musique stéréo,
+        // Samsung passe par Dolby Atmos, piloté par ce paramètre audio (comme sa tuile « Dolby Atmos »)
+        try {
+            app.getSystemService(android.media.AudioManager::class.java).setParameters("g_effect_dolby_enable=${if (on) 1 else 0}")
+            dolbyOn = on
+            log("AirPods : Dolby Atmos ${if (on) "activé" else "coupé"} (stéréo spatialisée)")
+        } catch (t: Throwable) { log("Dolby Atmos impossible : $t") }
     }
+
+    /** Dolby Atmos (stéréo spatialisée), tel que réglé par MirAi ; null = jamais touché. */
+    private var dolbyOn: Boolean? = null
 
     /** État des AirPods envoyé à l'app MirAi (page des Paramètres, bouton du centre de contrôle). */
     private fun pushPodsState() {
         val b = podsBattery
+        PodsBridge.update(podsUp, if (podsUp) (pods?.mode?.takeIf { it > 0 } ?: lastPodsMode) else 0, b?.buds ?: -1, spatialOn())
         try {
             app.sendBroadcast(android.content.Intent("com.mirai.dynamicdot.action.AIRPODS_STATE").setPackage("com.mirai.dynamicdot")
                 .putExtra("up", podsUp)

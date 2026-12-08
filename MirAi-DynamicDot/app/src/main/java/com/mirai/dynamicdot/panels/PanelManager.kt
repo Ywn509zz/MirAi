@@ -252,6 +252,7 @@ class PanelManager(
     }
 
     fun close(immediate: Boolean = false) {
+        PodsSheet.dismiss()
         if (root == null) return
         if (immediate) { removeRoot(); return }
         settle(0f)
