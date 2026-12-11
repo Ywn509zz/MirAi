@@ -112,7 +112,9 @@ class SliderModule(
     private val podsIco = Glyph(Glyph.Kind.HEADPHONES, Tone.WHITE)
     private val icon = ImageView(ctx).apply { setImageDrawable(ico) }
     private val r = RectF()
-    private val podsListener = { refresh() }
+    private val clip = android.graphics.Path()
+    // appelé par le Dot, hors de toute accroche : une exception ici ferait tomber SystemUI
+    private val podsListener: () -> Unit = { try { refresh() } catch (_: Throwable) {} }
     private val longPress = Runnable {
         if (PodsBridge.up) {
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
@@ -155,8 +157,9 @@ class SliderModule(
         super.dispatchDraw(c)
         // Remplissage blanc depuis le bas, découpé par la forme arrondie de la boîte
         c.save()
-        val p = android.graphics.Path().apply { addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, android.graphics.Path.Direction.CW) }
-        c.clipPath(p)
+        // chemin gardé d'une image à l'autre (avant : un Path neuf à chaque dessin pendant le glissement)
+        clip.reset(); clip.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, android.graphics.Path.Direction.CW)
+        c.clipPath(clip)
         r.set(0f, height * (1f - level), width.toFloat(), height.toFloat())
         c.drawRect(r, fill)
         c.restore()
@@ -236,7 +239,9 @@ object PodsSheet {
             if (!PodsBridge.up) scrim.performClick()
         }
         sync()
-        PodsBridge.listeners += sync
+        // version protégée pour l'écouteur : appelé par le Dot, hors de toute accroche (une exception ferait tomber SystemUI)
+        val listener: () -> Unit = { try { sync() } catch (_: Throwable) {} }
+        PodsBridge.listeners += listener
 
         val w = (root.width * 0.9f).toInt().coerceAtMost(dp(420f))
         scrim.addView(card, FrameLayout.LayoutParams(w, -2, Gravity.CENTER))
@@ -247,11 +252,11 @@ object PodsSheet {
         card.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(spring).start()
         scrim.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) { PodsBridge.listeners -= sync; close = null }
+            override fun onViewDetachedFromWindow(v: View) { PodsBridge.listeners -= listener; close = null }
         })
         close = { scrim.performClick() }
         scrim.setOnClickListener {
-            PodsBridge.listeners -= sync
+            PodsBridge.listeners -= listener
             close = null
             scrim.setOnClickListener(null)
             card.animate().scaleX(0.92f).scaleY(0.92f).setDuration(160).start()

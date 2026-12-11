@@ -104,14 +104,8 @@ void Session::readVideo() {
         case 1:     // SPS/PPS
             decoder_.config(body.data(), size);
             break;
-        case 4: {   // infos : fps tenus par l'encodeur, fréquence de l'écran du téléphone
-            std::string s(body.begin(), body.end());
-            int enc = 60, panel = 60;
-            auto p = s.find("fps="); if (p != std::string::npos) enc = atoi(s.c_str() + p + 4);
-            p = s.find("panel="); if (p != std::string::npos) panel = atoi(s.c_str() + p + 6);
-            maxFps_ = std::min(enc, panel);
+        case 4:     // infos de l'encodeur : pas utilisées ici, mais surtout pas envoyées au décodeur
             break;
-        }
         case 5: {   // presse-papiers du téléphone
             auto* t = new std::wstring(W(std::string(body.begin(), body.end())));
             if (!PostMessageW(notify_, WM_STATION_CLIP, 0, (LPARAM)t)) delete t;
@@ -164,5 +158,3 @@ void Session::key(uint8_t action, int code, int meta) {
 void Session::text(const std::string& utf8) { Msg m(4); m.bytes(utf8); send(m); }
 void Session::resize(int w, int h, int dpi) { Msg m(5); m.i32(w); m.i32(h); m.i32(dpi); send(m); }
 void Session::pushClipboard(const std::string& utf8) { Msg m(6); m.bytes(utf8); send(m); }
-void Session::setPanel(bool on) { Msg m(7); m.u8(on ? 1 : 0); send(m); }
-void Session::setFps(int fps) { Msg m(8); m.i32(fps); send(m); }

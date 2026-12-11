@@ -64,7 +64,7 @@ class MainActivity : Activity() {
             "Appui long dans le centre de contrôle pour ajouter, retirer ou déplacer des commandes.", 14f, Palette.MUTED), lp(top = 6))
         col.addView(switchRow("Remplacer le volet Android", GlassSettings.load(this).panels,
             "Désactivé : le volet Android d'origine revient.") { on ->
-            val s = GlassSettings.load(this).copy(panels = on); GlassSettings.save(this, s); glass = s
+            val s = savedGlass().copy(panels = on); GlassSettings.save(this, s); glass = s
         }, lp(top = 10))
 
         airPodsSection(col)
@@ -106,6 +106,14 @@ class MainActivity : Activity() {
         saver.postDelayed(saveNow, 120)
     }
 
+    /** Écrit tout de suite un changement encore en attente d'enregistrement. */
+    private fun flushGlass() {
+        if (saver.hasCallbacks(saveNow)) { saver.removeCallbacks(saveNow); saveNow.run() }
+    }
+
+    /** Réglages enregistrés, relus après avoir écrit le changement en attente (sinon il serait écrasé et perdu). */
+    private fun savedGlass(): GlassSettings { flushGlass(); return GlassSettings.load(this) }
+
     private fun glassSection(col: LinearLayout) {
         glass = GlassSettings.load(this)
         col.addView(text("Liquid Drop", 20f, Palette.WHITE, bold = true), lp(top = 36))
@@ -146,7 +154,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         AirPods.listeners -= podsListener
         // Ne pas perdre un réglage modifié juste avant de quitter
-        if (saver.hasCallbacks(saveNow)) { saver.removeCallbacks(saveNow); saveNow.run() }
+        flushGlass()
         super.onPause()
     }
 
@@ -182,10 +190,10 @@ class MainActivity : Activity() {
         val g = GlassSettings.load(this)
         col.addView(switchRow("Fenêtre à l'ouverture du boîtier", g.podsPopup,
             "Batterie des écouteurs et du boîtier dans le Dot, comme sur iPhone.") { on ->
-            update(GlassSettings.load(this).copy(podsPopup = on))
+            update(savedGlass().copy(podsPopup = on))
         })
         col.addView(switchRow("Pause en retirant un écouteur", g.podsEarPause) { on ->
-            update(GlassSettings.load(this).copy(podsEarPause = on))
+            update(savedGlass().copy(podsEarPause = on))
         })
         if (!CaseBeacon.allowed(this)) {
             col.addView(button("Autoriser la détection du boîtier") {
@@ -354,7 +362,11 @@ class MainActivity : Activity() {
         textAlignment = View.TEXT_ALIGNMENT_CENTER
     }
 
-    private var beat: android.media.MediaPlayer? = null
+    // Lecteur du test « beat » : gardé pour tout le processus (et non par écran), pour qu'il continue quand
+    // l'écran est recréé ou quitté, comme avant, mais que « stop » le retrouve et le libère toujours
+    private companion object {
+        var beat: android.media.MediaPlayer? = null
+    }
 
     override fun onNewIntent(i: android.content.Intent) { super.onNewIntent(i); runTest(i) }
 
@@ -368,13 +380,18 @@ class MainActivity : Activity() {
             "beat" -> {
                 beat?.release()
                 val f = java.io.File(getExternalFilesDir(null), "beat.wav")
+                var mp: android.media.MediaPlayer? = null
                 beat = try {
-                    android.media.MediaPlayer().apply {
+                    android.media.MediaPlayer().also { mp = it }.apply {
                         setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
                         setDataSource(f.absolutePath); isLooping = true; prepare(); start()
                     }
-                } catch (t: Throwable) { android.util.Log.w("MiraiDot", "test beat : $t"); null }
+                } catch (t: Throwable) {
+                    // lecteur créé mais fichier illisible : on le libère au lieu de l'abandonner
+                    mp?.release()
+                    android.util.Log.w("MiraiDot", "test beat : $t"); null
+                }
                 android.util.Log.i("MiraiDot", "test beat : ${f.exists()} lecture=${beat?.isPlaying}")
             }
         }

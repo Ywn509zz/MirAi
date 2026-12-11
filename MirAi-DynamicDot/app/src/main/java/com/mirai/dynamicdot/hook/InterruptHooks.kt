@@ -20,20 +20,16 @@ object InterruptHooks {
 
     fun install(cl: ClassLoader) {
         val decision = try { XposedHelpers.findClass(P + "VisualInterruptionDecisionProvider\$Decision", cl) } catch (t: Throwable) { null }
-        val noHun: Any? = decision?.let { d ->
-            java.lang.reflect.Proxy.newProxyInstance(cl, arrayOf(d)) { _, m, _ ->
-                when (m.name) { "getShouldInterrupt" -> false; "getLogReason" -> "MirAi : montré par le Dot"; "hashCode" -> 7; "toString" -> "MirAiNoHeadsUp"; "equals" -> false; else -> null }
-            }
-        }
         var hun = 0
-        for (cls in listOf(P + "VisualInterruptionDecisionProviderImpl", P + "NotificationInterruptStateProviderWrapper")) {
+        // Sans la classe Decision, ces accroches ne pouvaient rien changer (elles sortaient aussitôt) : on ne les pose pas
+        if (decision != null) for (cls in listOf(P + "VisualInterruptionDecisionProviderImpl", P + "NotificationInterruptStateProviderWrapper")) {
             val c = try { XposedHelpers.findClass(cls, cl) } catch (_: Throwable) { continue }
             for (name in listOf("makeAndLogHeadsUpDecision", "makeUnloggedHeadsUpDecision")) {
                 hun += XposedBridge.hookAllMethods(c, name, object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
-                        if (noHun == null) return
                         val sbn = sbnOf(p.args.firstOrNull()) ?: return
-                        if (DotPolicy.replacesHeadsUp(sbn) && decision.isInstance(p.result)) p.result = noHun
+                        val r = p.result ?: return
+                        if (DotPolicy.replacesHeadsUp(sbn) && decision.isInstance(r)) noHeadsUp(r)?.let { p.result = it }
                     }
                 }).size
             }
@@ -74,6 +70,42 @@ object InterruptHooks {
             }).size
             log("animation de charge One UI : ${if (n > 0) "remplacée par le Dot" else "non accrochée"}")
         } catch (t: Throwable) { log("animation de charge One UI non accrochée : $t") }
+    }
+
+    private const val REASON = "MirAi : montré par le Dot"
+    private val noHunMakers = HashMap<Class<*>, (Any) -> Any?>()
+
+    /**
+     * La même décision d'Android, mais « pas de bulle ». On ne modifie JAMAIS l'objet reçu : sur Android 14
+     * (voie « Wrapper ») c'est une constante d'enum partagée, et ailleurs un singleton ; le changer couperait
+     * toutes les bulles du système. Selon la version :
+     *  - enum (Android 14, Wrapper) : la constante dont le drapeau vaut false ;
+     *  - classe (Android 16, DecisionImpl(String, Boolean)) : une instance neuve, qu'Android relit comme DecisionImpl
+     *    (un objet de remplacement le faisait planter à chaque notification) ;
+     *  - classe inconnue : null, la bulle du système reste.
+     */
+    private fun noHeadsUp(orig: Any): Any? {
+        val maker = synchronized(noHunMakers) {
+            noHunMakers.getOrPut(orig.javaClass) {
+                val c = orig.javaClass
+                val bool = Boolean::class.javaPrimitiveType
+                val field = c.declaredFields.firstOrNull { it.type == bool && it.name.contains("shouldInterrupt", ignoreCase = true) }
+                    ?.apply { isAccessible = true }
+                val enumNo = if (c.isEnum) c.enumConstants?.firstOrNull { k ->
+                    if (field != null) !field.getBoolean(k) else (k as Enum<*>).name.contains("NOT", ignoreCase = true)
+                } else null
+                val ctor = if (c.isEnum) null else c.declaredConstructors.firstOrNull { k ->
+                    val ps = k.parameterTypes
+                    ps.size == 2 && ps.contains(bool) && ps.contains(String::class.java)
+                }?.apply { isAccessible = true }
+                when {
+                    enumNo != null -> { _: Any -> enumNo }
+                    ctor != null -> { _: Any -> ctor.newInstance(*ctor.parameterTypes.map { if (it == bool) false else REASON }.toTypedArray()) }
+                    else -> { _: Any -> null }
+                }.also { log("bulles du système : décision ${c.simpleName} ${if (enumNo != null) "→ $enumNo" else if (ctor != null) "recréée" else "inconnue, bulle laissée"}") }
+            }
+        }
+        return try { maker(orig) } catch (t: Throwable) { dlog("bulle : décision non modifiée ($t)"); null }
     }
 
     /**

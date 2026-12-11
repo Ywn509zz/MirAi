@@ -17,7 +17,6 @@ import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 
 /**
  * Panneau Sōma : appui long sur le bouton latéral.
@@ -26,7 +25,6 @@ import android.widget.TextView
 class SomaSession(c: Context) : VoiceInteractionSession(c) {
     private lateinit var glow: SomaGlow
     private lateinit var card: LinearLayout
-    private lateinit var answer: TextView
     private lateinit var composer: Composer
     private val store by lazy { Store(context) }
     private val spring = PathInterpolator(0.2f, 0.9f, 0.25f, 1f)
@@ -56,16 +54,8 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0x99000000.toInt(), 0x00000000))
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dpi(c, 320f), Gravity.BOTTOM))
 
+        // (la réponse s'écrit dans le Dynamic Dot, pas dans le panneau)
         card = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-        answer = Theme.label(c, "", 15.5f).apply {
-            background = Theme.glass(c, 22f, 0xE61B1F3A.toInt())
-            setPadding(Theme.dpi(c, 16f), Theme.dpi(c, 13f), Theme.dpi(c, 16f), Theme.dpi(c, 13f))
-            setLineSpacing(0f, 1.18f)
-            visibility = View.GONE
-        }
-        card.addView(answer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = Theme.dpi(c, 10f)
-        })
         composer = Composer(c, compact = true) { ask(it) }
         card.addView(composer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         card.addView(Theme.label(c, "Continuer dans l'app  ›", 13f, Theme.LILAC).apply {
@@ -92,7 +82,6 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         conversation = Store.fresh()
-        answer.visibility = View.GONE
         glow.play()
         Llm.warmUp(context)
         card.alpha = 0f
@@ -117,7 +106,7 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
         var sent = ""
         var sentAt = 0L
         lateinit var tw: Typewriter
-        tw = Typewriter(0xFFFFFFFF.toInt(), onText = {
+        tw = Typewriter(0xFFFFFFFF.toInt(), styled = false, onText = {
             val now = android.os.SystemClock.uptimeMillis()
             val p = tw.plain()
             if (p != sent && now - sentAt > 120) { sent = p; sentAt = now; DotLink.send(app, conv, p, done = false) }
@@ -143,6 +132,12 @@ class SomaSession(c: Context) : VoiceInteractionSession(c) {
         (context.getSystemService(InputMethodManager::class.java))?.hideSoftInputFromWindow(card.windowToken, 0)
         card.animate().alpha(0f).translationY(Theme.dp(context, 30f)).setStartDelay(0).setDuration(220).start()
         glow.leave { hide() }
+    }
+
+    /** Caché par « Continuer dans l'app » ou par le système (Accueil, écran éteint) : la lueur s'arrête. */
+    override fun onHide() {
+        super.onHide()
+        if (::glow.isInitialized) glow.stop()
     }
 
     override fun onBackPressed() = close()

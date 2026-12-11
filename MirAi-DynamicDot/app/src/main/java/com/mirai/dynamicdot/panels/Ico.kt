@@ -35,9 +35,6 @@ class Ico(private val kind: Kind, iconColor: Int) : Drawable() {
         CALCULATOR("M6 2h12v20H6zM9 6h6M9 11h0.01M12 11h0.01M15 11h0.01M9 15h0.01M12 15h0.01M15 15h0.01M9 19h6"),
         PLUS("M12 5v14M5 12h14"),
         MINUS("M6 12h12"),
-        CLOSE("M6 6l12 12M18 6L6 18"),
-        BELL("M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"),
-        GRID("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

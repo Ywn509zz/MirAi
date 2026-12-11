@@ -62,7 +62,7 @@ object SystemGlass {
      */
     fun draw(canvas: Canvas, view: View, owner: Any, rect: RectF, radii: FloatArray): Boolean {
         if (Dbg.on("debug.mirai.noglass")) return false
-        if (!canvas.isHardwareAccelerated || rect.width() < 4f || rect.height() < 4f) return false.also { stat("refus (rendu logiciel ou trop petit)") }
+        if (!canvas.isHardwareAccelerated || rect.width() < 4f || rect.height() < 4f) return false.also { if (Dbg.on(DBG_LOG)) stat("refus (rendu logiciel ou trop petit)") }
         val root = view.rootView ?: return false
         // Volet ouvert : on réutilise son fond déjà flouté, sans flou par carte (bien plus léger, surtout sur le S7)
         ScrimBlur.current()?.let { (bmp, shot) ->
@@ -75,8 +75,9 @@ object SystemGlass {
         }
         val cap = captures.getOrPut(root) { WindowCapture(root) }
         cap.request(view)
-        val bmp = cap.bitmap ?: return false.also { stat("attente de capture") }
-        stat("dessiné : ${view.javaClass.simpleName}")
+        // Statistiques visibles seulement dans le journal de mise au point : rien n'est calculé sinon
+        val bmp = cap.bitmap ?: return false.also { if (Dbg.on(DBG_LOG)) stat("attente de capture") }
+        if (Dbg.on(DBG_LOG)) stat("dessiné : ${view.javaClass.simpleName}")
         val r = renderers.getOrPut(owner) { GlassRenderer(view.resources.displayMetrics.density) }
         if (r.broken) return false
         view.getLocationOnScreen(loc)
@@ -101,6 +102,7 @@ object SystemGlass {
         root?.invalidate()
     }
 
+    private const val DBG_LOG = "debug.mirai.log"
     private val stats = HashMap<String, Int>()
     private var lastStat = 0L
     /** Diagnostic : ce que le verre a fait, résumé toutes les 3 s dans le journal. */
@@ -237,8 +239,15 @@ object SystemGlass {
         private var lastRequest = 0L
         private var running = false
         private val loc = IntArray(2)
+        private val screen = Rect()
+        /**
+         * Capture en cours (avec son fil de travail) : créée au premier dessin, rendue quand la capture s'arrête.
+         * Avant, chaque fenêtre gardait un fil pour toujours (menu marche/arrêt : une fenêtre neuve à chaque ouverture).
+         */
+        private var grabber: BackdropGrabber? = null
+
         // 30 captures/s : le verre suit bien mieux ce qui bouge derrière ; image plus réduite, le flou la cache
-        private val grabber = BackdropGrabber(scale = 0.25f, frameMs = 33L) { bmp, r ->
+        private fun newGrabber() = BackdropGrabber(scale = 0.25f, frameMs = 33L) { bmp, r ->
             bitmap = bmp
             rect.set(r)
             // Les verres déjà dessinés reçoivent juste la nouvelle texture ; seule la racine est invalidée
@@ -258,23 +267,23 @@ object SystemGlass {
             lastRequest = SystemClock.uptimeMillis()
             val root = rootRef.get() ?: return
             root.getLocationOnScreen(loc)
-            val r = Rect(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
-            if (r.isEmpty) return
-            grabber.start(root, r)
+            screen.set(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
+            if (screen.isEmpty) return
+            (grabber ?: newGrabber().also { grabber = it }).start(root, screen)
             if (!running) {
                 running = true
                 main.postDelayed(watchdog, 500)
             }
         }
 
-        /** Fenêtre fermée ou plus rien à dessiner : on coupe la capture. */
+        /** Fenêtre fermée ou plus rien à dessiner : on coupe la capture (et son fil). */
         private val watchdog = object : Runnable {
             override fun run() {
                 val root = rootRef.get()
                 val idle = SystemClock.uptimeMillis() - lastRequest > 700
                 if (root == null || !root.isShown || idle) {
-                    grabber.stop()
-                    grabber.forgetSurface()
+                    grabber?.let { it.stop(); it.forgetSurface(); it.release() }
+                    grabber = null
                     bitmap = null
                     running = false
                 } else main.postDelayed(this, 500)
@@ -284,9 +293,12 @@ object SystemGlass {
 }
 
 
-/** Interrupteurs de test (setprop debug.mirai.xxx 1), relus au plus une fois par seconde. */
+/**
+ * Interrupteurs de test (setprop debug.mirai.xxx 1), relus au plus une fois par seconde.
+ * Table sûre entre fils : certaines fenêtres de SystemUI (ScreenDecorOverlay…) ont leur propre fil d'interface.
+ */
 object Dbg {
-    private val cache = HashMap<String, Pair<Long, Boolean>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
     fun on(k: String): Boolean {
         val now = SystemClock.uptimeMillis()
         cache[k]?.let { if (now - it.first < 1000) return it.second }

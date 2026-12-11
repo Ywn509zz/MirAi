@@ -46,7 +46,6 @@ class AirPodsLink(
     @Volatile var device: BluetoothDevice? = null; private set
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile var mode = 0; private set
-    @Volatile var battery: Battery? = null; private set
     @Volatile private var others = listOf<String>()
     private val io = Handler(HandlerThread("MiraiPods").apply { start() }.looper)
 
@@ -87,6 +86,8 @@ class AirPodsLink(
             s.connect()
         } catch (t: Throwable) {
             main.removeCallbacks(guard)
+            // connect() raté ne ferme pas le socket lui-même : sinon le descripteur reste ouvert dans SystemUI
+            try { s.close() } catch (_: Throwable) {}
             main.post { l.onLink(false, t.message ?: t.toString()) }
             return
         }
@@ -146,7 +147,6 @@ class AirPodsLink(
                     }
                 }
                 val b = Battery(left, right, case, lc, rc, cc)
-                battery = b
                 main.post { l.onBattery(b) }
             }
             0x09 -> if (p.size >= 8) { // réglage modifié (par l'écouteur ou par nous)

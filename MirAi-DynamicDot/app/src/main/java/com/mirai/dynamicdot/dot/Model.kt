@@ -132,11 +132,25 @@ object Palette {
  * (mesures image par image, gestes, égaliseur… trop bavards pour tourner en permanence).
  */
 fun dlog(msg: String) {
-    val on = try {
-        de.robv.android.xposed.XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "getBoolean", "debug.mirai.log", false) as Boolean
-    } catch (_: Throwable) { false }
-    if (on) log(msg)
+    if (dlogOn()) log(msg)
 }
+
+/** SystemProperties.getBoolean, cherchée une seule fois (null hors de LSPosed ou si elle manque). */
+private val sysPropBoolean: java.lang.reflect.Method? by lazy {
+    try {
+        de.robv.android.xposed.XposedHelpers.findMethodExact(
+            Class.forName("android.os.SystemProperties"), "getBoolean", String::class.java, Boolean::class.javaPrimitiveType
+        )
+    } catch (_: Throwable) { null }
+}
+
+/**
+ * Journal de mise au point actif ? Lu à chaque appel (setprop pris en compte tout de suite), sans recherche
+ * réflexive. Dans les chemins fréquents, `if (dlogOn()) dlog("…")` évite même de construire le message.
+ */
+fun dlogOn(): Boolean = try {
+    sysPropBoolean?.invoke(null, "debug.mirai.log", false) as? Boolean ?: false
+} catch (_: Throwable) { false }
 
 fun log(msg: String) {
     Log.i("MiraiDot", msg)

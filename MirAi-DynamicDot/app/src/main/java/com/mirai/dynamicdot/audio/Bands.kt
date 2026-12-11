@@ -38,6 +38,8 @@ class Bands {
     private val envHi = FloatArray(N) { -200f }
     private val envLo = FloatArray(N) { 200f }
     private val out = FloatArray(N)
+    /** Puissance de chaque bande (dB) pour la capture en cours : réécrite en entier à chaque appel. */
+    private val db = FloatArray(N)
     private var ref = -200f
 
     private var n = 0
@@ -68,7 +70,6 @@ class Bands {
         val hzPerBin = (rateMilliHz / 1000f).coerceAtLeast(8000f) / n
         val half = n / 2
         var total = 0f
-        val db = FloatArray(N)
         var edge = 1
         for (b in 0 until N) {
             // sans recouvrement : chaque barre a au moins une case à elle (120–300 Hz n'est pas montré)

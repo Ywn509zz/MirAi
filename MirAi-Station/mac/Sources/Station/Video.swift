@@ -1,8 +1,8 @@
-import AVFoundation
 import CoreMedia
+import Foundation
 
-/// Transforme le flux H.264 (Annex B, venant de MediaCodec) en images pour
-/// AVSampleBufferDisplayLayer, qui décode avec VideoToolbox.
+/// Transforme le flux H.264 (Annex B, venant de MediaCodec) en images (CMSampleBuffer)
+/// que VideoToolbox décode.
 final class Video {
     private(set) var format: CMVideoFormatDescription?
 

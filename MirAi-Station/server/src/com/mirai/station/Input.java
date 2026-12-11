@@ -9,7 +9,7 @@ import java.text.Normalizer;
 
 /** Rejoue la souris et le clavier du Mac sur l'écran virtuel. */
 final class Input {
-    static final int PRESS = 0, RELEASE = 1, MOVE = 2;
+    static final int PRESS = 0, RELEASE = 1;   // 2 = déplacement (cas par défaut)
 
     private final int displayId;
     private final MotionEvent.PointerProperties[] props = { new MotionEvent.PointerProperties() };

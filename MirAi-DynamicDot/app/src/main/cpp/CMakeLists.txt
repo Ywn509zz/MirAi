@@ -13,8 +13,14 @@ add_library(mirai_bt SHARED
         xz/xz_dec_bcj.c
 )
 target_include_directories(mirai_bt PRIVATE xz)
+# XZ_DEC_DYNALLOC seul : mirai_bt.cpp n'utilise que xz_dec_init(XZ_DYNALLOC, …) et xz_dec_run
+# (ni xz_dec_catrun, ni mode « single-call » ou « prealloc »)
 target_compile_definitions(mirai_bt PRIVATE
+        XZ_DEC_DYNALLOC
         XZ_DEC_X86 XZ_DEC_ARM XZ_DEC_ARMTHUMB XZ_DEC_ARM64
-        XZ_DEC_ANY_CHECK XZ_USE_CRC64 XZ_USE_SHA256 XZ_DEC_CONCATENATED)
-target_compile_options(mirai_bt PRIVATE -O2)
-target_link_libraries(mirai_bt android log)
+        XZ_USE_CRC64 XZ_USE_SHA256)
+# Seul native_init est exporté (attribut explicite) ; libc++ statique et xz restent internes,
+# et le code inutilisé est retiré même dans les builds Debug.
+target_compile_options(mirai_bt PRIVATE -O2 -fvisibility=hidden)
+target_link_options(mirai_bt PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_libraries(mirai_bt log)

@@ -13,6 +13,13 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
 import java.text.Normalizer
+import java.util.Locale
+
+private val MARKS = Regex("\\p{M}")
+
+/** Minuscules sans accents (NFD puis retrait des diacritiques) : partagée par Actions et Brain. */
+internal fun foldAccents(s: String, locale: Locale): String =
+    Normalizer.normalize(s.lowercase(locale), Normalizer.Form.NFD).replace(MARKS, "")
 
 /**
  * Ce que Sōma sait faire sur le téléphone. Les demandes sont reconnues par des règles en français
@@ -32,6 +39,17 @@ object Actions {
 
     private val REQUEST = Regex("\\b(peux[- ]tu|tu peux|pourrais[- ]tu|tu pourrais|stp|s'il te plait)\\b")
 
+    // Expressions compilées une seule fois (et non à chaque question)
+    private val OPEN = Regex("\\b(ouvre|ouvrir|lance|lancer|demarre)\\b")
+    private val PERCENT = Regex("(\\d{1,3})\\s*(%|pour ?cent)?")
+    private val HOURS = Regex("(\\d+)\\s*(h|heures?)\\b")
+    private val MINUTES = Regex("(\\d+)\\s*(min|minutes?|mn)\\b")
+    private val SECONDS = Regex("(\\d+)\\s*(s|sec|secondes?)\\b")
+    private val NUMBER = Regex("\\b(\\d+)\\b")
+    private val CLOCK = Regex("(\\d{1,2})\\s*(h|:|heures?)\\s*(\\d{2})?")
+    private val APP_PREFIX = Regex(".*\\b(ouvre|ouvrir|lance|lancer|demarre)\\b\\s*(moi\\s+)?(l'|le |la |les |l |mon |ma |mes |app |l'app |l'application |application )*")
+    private val SPACES = Regex("\\s+")
+
     /** Réponse de Sōma si la demande est une action (faite, ou autorisation demandée), sinon null. */
     fun handle(c: Context, question: String): String? {
         val q = norm(question)
@@ -42,14 +60,14 @@ object Actions {
         fun want(): Boolean? = when { off -> false; on -> true; else -> null }
         return try {
             when {
-                has(q, "bluetooth") -> bluetooth(c, want(), ask)
-                has(q, "wifi", "wi-fi", "wi fi") -> wifi(c, want(), ask)
+                has(q, "bluetooth") -> bluetooth(c, want())
+                has(q, "wifi", "wi-fi", "wi fi") -> wifi(c, want())
                 has(q, "mode avion") && (on || off) -> page(c, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Voilà le mode avion, touche l'interrupteur.")
                 has(q, "donnees mobiles", "donnees cellulaires", "la 4g", "la 5g") && (on || off) ->
                     page(c, Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY), "Voilà les données mobiles, touche l'interrupteur.")
                 has(q, "nfc") && (on || off) -> page(c, Intent(Settings.Panel.ACTION_NFC), "Voilà le NFC, touche l'interrupteur.")
                 has(q, "localisation", "gps") && (on || off) -> page(c, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Voilà la localisation, touche l'interrupteur.")
-                has(q, "ne pas deranger", "mode concentration") -> dnd(c, want(), ask)
+                has(q, "ne pas deranger", "mode concentration") -> dnd(c, want())
                 has(q, "rotation") && (on || off) -> writeSetting(c, "Rotation automatique ${if (on && !off) "activée" else "désactivée"}.") {
                     Settings.System.putInt(c.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (off) 0 else 1)
                 }
@@ -65,7 +83,7 @@ object Actions {
                 has(q, "minuteur", "timer", "compte a rebours") && !ask -> timer(c, q)
                 has(q, "reveil", "alarme", "reveille") && !ask -> alarm(c, q)
                 has(q, "batterie") -> battery(c)
-                Regex("\\b(ouvre|ouvrir|lance|lancer|demarre)\\b").containsMatchIn(q) -> openApp(c, q)
+                OPEN.containsMatchIn(q) -> openApp(c, q)
                 else -> null
             }
         } catch (t: Throwable) {
@@ -77,7 +95,7 @@ object Actions {
     // ------------------------------------------------------------------ réglages
 
     @SuppressLint("MissingPermission")
-    private fun bluetooth(c: Context, want: Boolean?, ask: Boolean): String? {
+    private fun bluetooth(c: Context, want: Boolean?): String? {
         val a = c.getSystemService(BluetoothManager::class.java)?.adapter ?: return "Ce téléphone n'a pas de Bluetooth."
         val now = a.isEnabled
         if (want == null) return if (now) "Le Bluetooth est activé." else "Le Bluetooth est désactivé."
@@ -87,7 +105,7 @@ object Actions {
         return if (want) "Je demande à activer le Bluetooth : accepte la fenêtre." else "Je demande à couper le Bluetooth : accepte la fenêtre."
     }
 
-    private fun wifi(c: Context, want: Boolean?, ask: Boolean): String? {
+    private fun wifi(c: Context, want: Boolean?): String? {
         val now = c.applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled == true
         if (want == null) return if (now) "Le Wi‑Fi est activé." else "Le Wi‑Fi est désactivé."
         if (want == now) return if (now) "Le Wi‑Fi est déjà activé." else "Le Wi‑Fi est déjà coupé."
@@ -95,7 +113,7 @@ object Actions {
         return page(c, Intent(Settings.Panel.ACTION_WIFI), "Voilà le Wi‑Fi, touche l'interrupteur.")
     }
 
-    private fun dnd(c: Context, want: Boolean?, ask: Boolean): String? {
+    private fun dnd(c: Context, want: Boolean?): String? {
         val nm = c.getSystemService(android.app.NotificationManager::class.java)
         val now = nm.currentInterruptionFilter > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
         if (want == null) return if (now) "Ne pas déranger est activé." else "Ne pas déranger est désactivé."
@@ -127,7 +145,7 @@ object Actions {
 
     private fun brightness(c: Context, q: String): String {
         val r = c.contentResolver
-        val pct = Regex("(\\d{1,3})\\s*(%|pour ?cent)?").find(q)?.groupValues?.get(1)?.toIntOrNull()
+        val pct = PERCENT.find(q)?.groupValues?.get(1)?.toIntOrNull()
         val cur = try { Settings.System.getInt(r, Settings.System.SCREEN_BRIGHTNESS) } catch (_: Throwable) { 128 }
         val target = when {
             pct != null -> (pct.coerceIn(1, 100) * 255 / 100)
@@ -155,7 +173,7 @@ object Actions {
         val am = c.getSystemService(AudioManager::class.java)
         val s = AudioManager.STREAM_MUSIC
         val max = am.getStreamMaxVolume(s)
-        val pct = Regex("(\\d{1,3})\\s*(%|pour ?cent)?").find(q)?.groupValues?.get(1)?.toIntOrNull()
+        val pct = PERCENT.find(q)?.groupValues?.get(1)?.toIntOrNull()
         val cur = am.getStreamVolume(s)
         val v = when {
             pct != null -> pct.coerceIn(0, 100) * max / 100
@@ -186,10 +204,10 @@ object Actions {
 
     private fun timer(c: Context, q: String): String {
         var sec = 0
-        Regex("(\\d+)\\s*(h|heures?)\\b").find(q)?.let { sec += it.groupValues[1].toInt() * 3600 }
-        Regex("(\\d+)\\s*(min|minutes?|mn)\\b").find(q)?.let { sec += it.groupValues[1].toInt() * 60 }
-        Regex("(\\d+)\\s*(s|sec|secondes?)\\b").find(q)?.let { sec += it.groupValues[1].toInt() }
-        if (sec == 0) Regex("\\b(\\d+)\\b").find(q)?.let { sec = it.groupValues[1].toInt() * 60 }
+        HOURS.find(q)?.let { sec += it.groupValues[1].toInt() * 3600 }
+        MINUTES.find(q)?.let { sec += it.groupValues[1].toInt() * 60 }
+        SECONDS.find(q)?.let { sec += it.groupValues[1].toInt() }
+        if (sec == 0) NUMBER.find(q)?.let { sec = it.groupValues[1].toInt() * 60 }
         if (sec == 0) return "Combien de temps ? Par exemple : « minuteur de 5 minutes »."
         c.startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
             .putExtra(AlarmClock.EXTRA_LENGTH, sec).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
@@ -199,7 +217,7 @@ object Actions {
     }
 
     private fun alarm(c: Context, q: String): String {
-        val m = Regex("(\\d{1,2})\\s*(h|:|heures?)\\s*(\\d{2})?").find(q) ?: return "À quelle heure ? Par exemple : « réveil à 7 h 30 »."
+        val m = CLOCK.find(q) ?: return "À quelle heure ? Par exemple : « réveil à 7 h 30 »."
         val h = m.groupValues[1].toInt().coerceIn(0, 23)
         val min = m.groupValues[3].toIntOrNull()?.coerceIn(0, 59) ?: 0
         c.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
@@ -212,7 +230,7 @@ object Actions {
     // ------------------------------------------------------------------ apps, AirPods
 
     private fun openApp(c: Context, q: String): String? {
-        val name = q.replace(Regex(".*\\b(ouvre|ouvrir|lance|lancer|demarre)\\b\\s*(moi\\s+)?(l'|le |la |les |l |mon |ma |mes |app |l'app |l'application |application )*"), "").trim().trimEnd('.', '!', '?')
+        val name = q.replace(APP_PREFIX, "").trim().trimEnd('.', '!', '?')
         if (name.isEmpty()) return null
         val pm = c.packageManager
         val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
@@ -227,8 +245,7 @@ object Actions {
     }
 
     private fun pods(c: Context, mode: Int, label: String): String {
-        c.sendBroadcast(Intent("com.mirai.dynamicdot.action.CONTROL").setPackage("com.android.systemui")
-            .putExtra("what", "airpods_mode").putExtra("mode", mode))
+        DotLink.broadcast(c) { putExtra("what", "airpods_mode").putExtra("mode", mode) }
         return "$label sur les AirPods."
     }
 
@@ -236,6 +253,6 @@ object Actions {
 
     private fun has(q: String, vararg w: String) = w.any { q.contains(it) }
 
-    private fun norm(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "").replace('’', '\'').replace(Regex("\\s+"), " ").trim()
+    // lowercase() de Kotlin = Locale.ROOT : on garde exactement la même conversion qu'avant
+    private fun norm(s: String) = foldAccents(s, Locale.ROOT).replace('’', '\'').replace(SPACES, " ").trim()
 }

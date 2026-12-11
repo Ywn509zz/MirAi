@@ -30,6 +30,7 @@ object Llm {
     private external fun processSystemPrompt(systemPrompt: String): Int
     private external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
     private external fun generateNextToken(): String?
+    private external fun unload()
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "SomaLlm") }
     private val main = Handler(Looper.getMainLooper())
@@ -38,8 +39,6 @@ object Llm {
     private var conversationId: String? = null
 
     fun modelFile(c: Context): File = File(c.getExternalFilesDir(null), MODEL_FILE)
-
-    fun available(c: Context) = !failed && modelFile(c).length() > 1_000_000
 
     private fun ensureLoaded(c: Context): Boolean {
         if (ready) return true
@@ -50,7 +49,9 @@ object Llm {
             val t0 = SystemClock.uptimeMillis()
             System.loadLibrary("soma_llm")
             init(c.applicationInfo.nativeLibraryDir)
-            if (load(f.absolutePath) != 0 || prepare() != 0) { failed = true; Log.e(TAG, "modèle illisible"); return false }
+            if (load(f.absolutePath) != 0) { failed = true; Log.e(TAG, "modèle illisible"); return false }
+            // modèle chargé mais contexte impossible : on le libère au lieu de le garder pour rien
+            if (prepare() != 0) { unload(); failed = true; Log.e(TAG, "modèle illisible"); return false }
             ready = true
             Log.i(TAG, "modèle chargé en ${SystemClock.uptimeMillis() - t0} ms")
             true
@@ -80,7 +81,12 @@ object Llm {
             }
             try {
                 if (conversationId != conv.id) {
-                    processSystemPrompt(SYSTEM)
+                    if (processSystemPrompt(SYSTEM) != 0) {
+                        // le cache a été vidé : il faudra tout refaire au prochain message
+                        conversationId = null
+                        main.post { onDone(Brain.reply(question)) }
+                        return@execute
+                    }
                     conversationId = conv.id
                 }
                 val t0 = SystemClock.uptimeMillis()

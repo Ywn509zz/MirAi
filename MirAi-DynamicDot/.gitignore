@@ -1,11 +1,11 @@
 .gradle/
+/.kotlin/
 build/
-app/build/
 local.properties
 .idea/
 *.iml
-.DS_Store
 install/
+/demo/
 
 # Compilation native (CMake)
 .cxx/

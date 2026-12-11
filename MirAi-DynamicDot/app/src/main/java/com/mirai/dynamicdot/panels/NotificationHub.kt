@@ -39,8 +39,6 @@ object NotificationHub {
         }.sortedByDescending { it.postTime }
     }
 
-    fun clearable(sbn: StatusBarNotification) = sbn.isClearable
-
     fun cancel(key: String) { try { listener?.cancelNotification(key) } catch (_: Throwable) {} }
     fun cancelAll() { try { listener?.cancelAllNotifications() } catch (_: Throwable) {} }
 }

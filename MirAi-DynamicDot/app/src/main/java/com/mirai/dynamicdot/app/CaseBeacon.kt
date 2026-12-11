@@ -44,6 +44,9 @@ object CaseBeacon {
                 val filter = ScanFilter.Builder()
                     .setManufacturerData(0x004C, byteArrayOf(0x07), byteArrayOf(0xFF.toByte())).build()
                 val set = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+                // Un scan lancé avant un redémarrage de SystemUI survit (PendingIntent) : on l'arrête d'abord
+                // pour ne jamais en avoir deux (sans effet s'il n'y en a pas)
+                try { s.stopScan(pending(c)) } catch (_: Throwable) {}
                 val r = s.startScan(listOf(filter), set, pending(c))
                 Log.i("MiraiDot", "balise du boîtier : scan démarré par l'app (code $r)")
             } else s.stopScan(pending(c))

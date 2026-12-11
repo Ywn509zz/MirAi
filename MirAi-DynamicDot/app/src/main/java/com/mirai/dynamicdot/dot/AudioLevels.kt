@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import com.mirai.dynamicdot.audio.Bands
+import com.mirai.dynamicdot.audio.Capture
 
 /**
  * Niveau du son joué par le téléphone, en 6 bandes (infrabasses → aigus), pour l'égaliseur du Dot.
@@ -40,20 +41,8 @@ object AudioLevels {
         users++
         if (users > 1) return
         if (!localFailed) try {
-            val v = Visualizer(0)
-            v.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
-            // « tel que joué » : le mode normalisé (par défaut) remet chaque capture au même niveau
-            // et écrase les temps forts — les barres restaient figées
-            try { v.scalingMode = Visualizer.SCALING_MODE_AS_PLAYED } catch (_: Throwable) {}
-            v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                // forme d'onde brute : la FFT est faite par Bands, en précision réelle
-                override fun onWaveFormDataCapture(vz: Visualizer?, w: ByteArray?, rate: Int) {
-                    val (b, loud) = bandsCalc.compute(w ?: return, rate); push(b, loud)
-                }
-                override fun onFftDataCapture(vz: Visualizer?, fft: ByteArray?, rate: Int) {}
-            }, Visualizer.getMaxCaptureRate(), true, false)
-            v.enabled = true
-            viz = v
+            // capture sur le fil principal (appelé par EqView), comme les messages du service
+            viz = Capture.open(bandsCalc) { b, loud -> push(b, loud) }
             log("égaliseur : son réel capté dans SystemUI")
             return
         } catch (t: Throwable) {
@@ -66,7 +55,7 @@ object AudioLevels {
     fun release() {
         users = (users - 1).coerceAtLeast(0)
         if (users > 0) return
-        try { viz?.enabled = false; viz?.release() } catch (_: Throwable) {}
+        Capture.close(viz)
         viz = null; levels = null
         conn?.let { c -> try { context?.unbindService(c) } catch (_: Throwable) {} }
         conn = null

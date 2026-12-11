@@ -38,7 +38,10 @@ final class Perf implements Runnable {
             return false;
         }
         try {
-            su = new ProcessBuilder("su").redirectErrorStream(true).start();
+            // Sortie de su jetée : jamais lue, elle finirait par remplir le tube et bloquer su
+            // (puis l'écriture des commandes et la remise en état de fin de session).
+            su = new ProcessBuilder("su").redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.to(new File("/dev/null"))).start();
             suIn = su.getOutputStream();
         } catch (IOException e) {
             Server.log("profil Station : pas d'accès root");
@@ -77,14 +80,22 @@ final class Perf implements Runnable {
         try { if (suIn != null) { suIn.write("exit\n".getBytes()); suIn.flush(); } } catch (IOException ignored) {}
     }
 
-    private static int maxTemp(String prefix) {
-        int best = -1;
-        for (int z = 0; z < 80; z++) {
-            String base = "/sys/class/thermal/thermal_zone" + z;
-            String type = read(base + "/type");
-            if (type == null) { if (z > 40) break; else continue; }
-            if (type.startsWith(prefix)) best = Math.max(best, parse(read(base + "/temp")));
+    /** Fichiers « temp » des zones thermiques retenues (les types ne changent pas : lus une fois). */
+    private String[] temps;
+
+    private int maxTemp(String prefix) {
+        if (temps == null) {
+            java.util.List<String> found = new java.util.ArrayList<>();
+            for (int z = 0; z < 80; z++) {
+                String base = "/sys/class/thermal/thermal_zone" + z;
+                String type = read(base + "/type");
+                if (type == null) { if (z > 40) break; else continue; }
+                if (type.startsWith(prefix)) found.add(base + "/temp");
+            }
+            temps = found.toArray(new String[0]);
         }
+        int best = -1;
+        for (String t : temps) best = Math.max(best, parse(read(t)));
         return best;
     }
 

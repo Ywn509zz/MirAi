@@ -23,7 +23,6 @@ object Theme {
     const val GLASS_HI = 0xA61A1D2C.toInt()
     const val USER = 0xB0262E6E.toInt()            // bulle de l'utilisateur
     const val SOMA = 0x8C1B1F3A.toInt()            // bulle de Sōma
-    const val VIOLET = 0xFF8E6BFF.toInt()
     const val LILAC = 0xFFC9A6FF.toInt()
 
     private var text: Typeface? = null
@@ -117,7 +116,8 @@ class SomaBackground(c: Context) : View(c) {
         canvas.drawColor(Theme.NIGHT)
         val pulse = if (still) 0f else (0.5f + 0.5f * Math.sin(now / 1000.0 * 2 * Math.PI * 0.75).toFloat()) * breath
         val e = (if (still) 0.85f else energy) + pulse * 0.28f + kick
-        for ((i, b) in blobs.withIndex()) {
+        for (i in blobs.indices) {  // boucle par index : aucune allocation par image
+            val b = blobs[i]
             val ph = if (still) 0.0 else phase
             var x = b.x + 0.06f * Math.sin(ph * b.fx + i * 1.7).toFloat()
             var y = b.y + 0.05f * Math.cos(ph * b.fy + i * 2.3).toFloat()

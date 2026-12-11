@@ -20,24 +20,15 @@ class SomaGlow(private val ctx: Context, private val wm: WindowManager, private 
 
     private var view: GlowView? = null
     private var fade: ValueAnimator? = null
-    val active get() = view != null
 
     fun show() {
         fade?.cancel()
         val v = view ?: GlowView(ctx).also { gv ->
+            // Fenêtre refusée : on le note et on s'arrête (une exception ici ferait planter SystemUI,
+            // et une vue gardée sans fenêtre empêcherait la lueur de jamais revenir)
+            try { wm.addView(gv, overlayParams(windowType, "MirAiSomaGlow")) }
+            catch (t: Throwable) { log("lueur Sōma : fenêtre refusée ($t)"); return }
             view = gv
-            wm.addView(gv, WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, windowType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                fitInsetsTypes = 0
-                title = "MirAiSomaGlow"
-                forceHardware(this)
-            })
         }
         fade = ValueAnimator.ofFloat(v.level, 1f).apply {
             duration = 600
@@ -114,6 +105,9 @@ class SomaGlow(private val ctx: Context, private val wm: WindowManager, private 
                     float2 c = size * 0.5;
                     float d = -sdBox(p - c, c, radius);        // distance au bord, vers l'intérieur
                     if (d < 0.0) return half4(0.0);
+                    // plus loin que 5,81 lueurs du bord, g < exp(-5,81) < 0,003 quels que soient wobble (au plus 1)
+                    // et level (au plus 1) : pixel vide de toute façon, on évite atan, sin et exp
+                    if (d > glow * 5.81) return half4(0.0);
                     // la lueur respire un peu et s'élargit par endroits
                     float ang = atan(p.y - c.y, p.x - c.x) / 6.2831853;
                     float wobble = 0.75 + 0.25 * sin(ang * 12.566 + time * 1.7);
@@ -126,6 +120,23 @@ class SomaGlow(private val ctx: Context, private val wm: WindowManager, private 
             """
         }
     }
+}
+
+/**
+ * Fenêtre plein écran transparente aux touches et sans focus, posée par SystemUI par-dessus tout
+ * (lueur Sōma, ouverture et fermeture d'app depuis le Dot), sous l'encoche comprise.
+ */
+fun overlayParams(type: Int, title: String) = WindowManager.LayoutParams(
+    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
+    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+    PixelFormat.TRANSLUCENT
+).apply {
+    gravity = Gravity.TOP or Gravity.START
+    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    fitInsetsTypes = 0
+    this.title = title
+    forceHardware(this)
 }
 
 /**

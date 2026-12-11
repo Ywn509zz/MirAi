@@ -147,14 +147,6 @@ class PanelManager(
         standby()
     }
 
-    private fun stripHeightTo(h: Int) {
-        val v = strip ?: return
-        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
-        if (lp.height == h) return
-        lp.height = h
-        try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
-    }
-
     private fun removeStrip() {
         gestureReceiver?.dispose(); gestureReceiver = null
         try { gestureMonitor?.javaClass?.getMethod("dispose")?.invoke(gestureMonitor) } catch (_: Throwable) {}

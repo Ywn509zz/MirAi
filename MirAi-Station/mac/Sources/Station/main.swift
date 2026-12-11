@@ -152,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func switchTo(_ id: String) {
         if id == "home" { close(reason: nil); return }
-        guard id != session?.device.serial, let adb = session?.adb ?? Adb(),
+        guard id != session?.device.serial, let adb = session?.adb ?? home.adb ?? Adb(),
               let d = (known.isEmpty ? adb.devices() : known).first(where: { $0.serial == id }) else { return }
         Prefs.lastDevice = d.model
         close(reason: nil, showHome: false)
@@ -160,10 +160,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.open(adb, d) }
     }
 
+    /// Les téléphones n'ont pas de raccourci clavier : sans cette réponse, AppKit remplirait ce
+    /// menu (et lancerait adb sur le fil principal) à chaque raccourci ⌘ tapé.
+    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent,
+                              target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool {
+        false
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === deviceMenu else { return }
         menu.removeAllItems()
-        let adb = session?.adb ?? Adb()
+        // Adb de l'accueil : il garde les détails déjà lus (pas de dumpsys à chaque ouverture).
+        let adb = session?.adb ?? home.adb ?? Adb()
         known = adb?.devices() ?? []
         for d in known {
             let i = menu.addItem(withTitle: d.name, action: #selector(deviceMenuPicked(_:)), keyEquivalent: "")

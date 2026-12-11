@@ -1,5 +1,5 @@
 import AppKit
-import AVFoundation
+import QuartzCore
 
 /// La fenêtre du bureau : affiche la vidéo et renvoie souris et clavier au téléphone.
 final class StationView: NSView {
@@ -83,6 +83,28 @@ final class StationView: NSView {
         if w > cap { h = h * cap / w; w = cap }
         let dpi = Int((160 * w / bounds.width).rounded())
         return (Int(w), Int(h), dpi)
+    }
+
+    // Fenêtre réduite ou entièrement cachée : la vidéo n'est plus dessinée (décodage maintenu),
+    // la dernière image s'affiche dès que la fenêtre redevient visible.
+    private var occlusionObserver: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let o = occlusionObserver { NotificationCenter.default.removeObserver(o); occlusionObserver = nil }
+        display.onScreen = true
+        guard let w = window else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
+            guard let self, let w else { return }
+            let visible = w.occlusionState.contains(.visible)
+            self.display.onScreen = visible
+            if visible { self.display.setNeedsDisplay() }
+        }
+    }
+
+    deinit {
+        if let o = occlusionObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     override func viewDidChangeBackingProperties() {

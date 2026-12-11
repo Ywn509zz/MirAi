@@ -22,12 +22,6 @@ object DotPolicy {
     fun isCall(n: Notification): Boolean =
         n.category == Notification.CATEGORY_CALL || n.extras.getString(Notification.EXTRA_TEMPLATE).orEmpty().endsWith("\$CallStyle")
 
-    fun isIncomingCall(n: Notification): Boolean {
-        if (!isCall(n)) return false
-        val type = n.extras.getInt("android.callType", 0)
-        return type == 1 || (type == 0 && !n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.fullScreenIntent != null)
-    }
-
     /** Réveil ou minuteur qui sonne (l'app demande le plein écran). */
     fun isRinging(sbn: StatusBarNotification): Boolean {
         val n = sbn.notification

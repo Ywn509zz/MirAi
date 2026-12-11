@@ -12,4 +12,4 @@ add_subdirectory(${LLAMA_SRC} build-llama)
 add_library(soma_llm SHARED soma_llm.cpp)
 target_include_directories(soma_llm PRIVATE
         ${LLAMA_SRC} ${LLAMA_SRC}/common ${LLAMA_SRC}/include ${LLAMA_SRC}/ggml/include ${LLAMA_SRC}/ggml/src)
-target_link_libraries(soma_llm llama llama-common android log)
+target_link_libraries(soma_llm llama llama-common log)

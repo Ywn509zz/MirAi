@@ -63,12 +63,17 @@ class GlassRenderer(private val density: Float) {
         // Petite pilule : on resserre l'épaisseur du bord et la déformation
         val bevel = min(18f * density, min(pill.width(), ph) * 0.45f)
         val refract = s.refraction / 100f * min(40f * density, ph * 0.75f)
-        // Clé numérique (pas de chaîne à chaque image) : l'effet n'est recréé que si la forme ou les réglages changent
+        // Clé numérique (pas de chaîne à chaque image) : l'effet n'est recréé que si la forme ou les réglages changent.
+        // Zone réduite à la pilule (area === pill : volets, panneaux, aperçu) : les uniforms ne dépendent pas de
+        // sa position, seulement de ses tailles ; la position absolue ne recrée donc plus l'effet à chaque déplacement.
+        val alone = area === pill
         var key = 17L
-        fun mix(v: Float) { key = key * 31 + v.toInt() }
-        mix(area.left); mix(area.top); mix(w); mix(h); mix(pill.left); mix(pill.width()); mix(ph); mix(r)
-        sec?.let { mix(it.left); mix(it.width()); mix(it.height()) }
-        radii?.forEach { mix(it) }
+        if (!alone) { key = mix(key, area.left); key = mix(key, area.top) }
+        key = mix(key, w); key = mix(key, h)
+        if (!alone) key = mix(key, pill.left)
+        key = mix(key, pill.width()); key = mix(key, ph); key = mix(key, r)
+        if (sec != null) { key = mix(key, sec.left); key = mix(key, sec.width()); key = mix(key, sec.height()) }
+        if (radii != null) for (v in radii) key = mix(key, v)
         key = key * 31 + System.identityHashCode(s)
 
         if (key != lastKey) {
@@ -93,6 +98,9 @@ class GlassRenderer(private val density: Float) {
         canvas.drawRenderNode(node)
         return true
     }
+
+    /** Ajoute [v] à la clé (fonction simple : la fonction locale d'avant allouait un objet à chaque image). */
+    private fun mix(key: Long, v: Float): Long = key * 31 + v.toInt()
 
     /** Enregistre le fond (texture GPU) dans le nœud : quelques commandes, rien d'autre n'est redessiné. */
     private fun record(backdrop: Bitmap, backdropRect: Rect) {

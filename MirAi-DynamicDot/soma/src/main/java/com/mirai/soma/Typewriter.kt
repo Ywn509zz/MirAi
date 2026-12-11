@@ -12,10 +12,13 @@ import android.view.Choreographer
  * Le rythme suit le modèle : il ralentit s'il rattrape la génération, accélère s'il prend du retard.
  *
  * [onText] reçoit le texte visible (avec les couleurs du fondu) à chaque image, sur le fil principal.
+ * Avec [styled] à false (le Dot n'utilise que [plain]), le texte coloré n'est pas construit : [onText]
+ * reçoit "" à chaque image, puis le texte complet à la fin.
  */
 class Typewriter(
     private val color: Int,
     private val hold: Long = 2000,
+    private val styled: Boolean = true,
     private val onText: (CharSequence) -> Unit,
     private val onEnd: () -> Unit = {},
 ) : Choreographer.FrameCallback {
@@ -42,8 +45,11 @@ class Typewriter(
     /** Réponse complète. */
     fun finish(t: String) { target = t; done = true; kick() }
 
-    /** Tout afficher d'un coup (l'utilisateur change de conversation…). */
-    fun cancel() { running = false; Choreographer.getInstance().removeFrameCallback(this) }
+    /**
+     * Arrête définitivement l'animation (une nouvelle question commence, l'écran se ferme…) :
+     * les update()/finish() qui arrivent encore de l'ancienne génération sont ignorés.
+     */
+    fun cancel() { running = false; finished = true; Choreographer.getInstance().removeFrameCallback(this) }
 
     private fun kick() {
         if (running || finished) return
@@ -57,8 +63,9 @@ class Typewriter(
         val now = frameNs / 1_000_000
         val dt = if (lastFrame == 0L) 16f else (now - lastFrame).coerceIn(1, 64).toFloat()
         lastFrame = now
-        if (SystemClock.uptimeMillis() - startedAt < hold || target.isEmpty()) {
-            onText(thinking(now))
+        // texte vide mais réponse terminée : on sort de la réflexion (sinon la boucle ne finirait jamais)
+        if (SystemClock.uptimeMillis() - startedAt < hold || (target.isEmpty() && !done)) {
+            onText(if (styled) thinking(now) else "")
             Choreographer.getInstance().postFrameCallback(this); return
         }
 
@@ -74,7 +81,7 @@ class Typewriter(
         val n = shown.toInt().coerceIn(0, target.length)
         var w = 0; for (i in 0 until n) if (target[i] == ' ') w++
         if (w != words) { words = w; onWord?.invoke() }
-        onText(render())
+        onText(if (styled) render() else "")
         if (done && shown >= target.length) {
             running = false; finished = true
             onText(target)

@@ -5,10 +5,12 @@ import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Build;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.view.InputEvent;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -27,6 +29,29 @@ final class Sys {
     private static Method setDisplayId;
 
     private Sys() {}
+
+    /** Service système caché : ServiceManager.getService(nom) puis Stub.asInterface. */
+    static Object service(String name, String stub) throws Exception {
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        IBinder b = (IBinder) sm.getMethod("getService", String.class).invoke(null, name);
+        return Class.forName(stub).getMethod("asInterface", IBinder.class).invoke(null, b);
+    }
+
+    /** Lance une commande, attend sa fin et ferme ses flux (pas de descripteurs qui traînent). */
+    static void exec(String... cmd) throws IOException, InterruptedException {
+        java.lang.Process p = Runtime.getRuntime().exec(cmd);
+        try {
+            p.waitFor();
+        } finally {
+            closeStreams(p);
+        }
+    }
+
+    static void closeStreams(java.lang.Process p) {
+        try { p.getOutputStream().close(); } catch (IOException ignored) {}
+        try { p.getInputStream().close(); } catch (IOException ignored) {}
+        try { p.getErrorStream().close(); } catch (IOException ignored) {}
+    }
 
     /** Contexte système, nécessaire pour construire DisplayManager. */
     static synchronized Context context() throws Exception {
@@ -72,7 +97,7 @@ final class Sys {
     }
 
     /** Injecte un événement (souris, clavier) de façon asynchrone. */
-    static synchronized boolean inject(InputEvent ev, int displayId) {
+    static synchronized void inject(InputEvent ev, int displayId) {
         try {
             if (setDisplayId == null) {
                 setDisplayId = InputEvent.class.getMethod("setDisplayId", int.class);
@@ -89,10 +114,9 @@ final class Sys {
                     injectMethod = im.getMethod("injectInputEvent", InputEvent.class, int.class);
                 }
             }
-            return (Boolean) injectMethod.invoke(inputManager, ev, 0 /* ASYNC */);
+            injectMethod.invoke(inputManager, ev, 0 /* ASYNC */);
         } catch (Exception e) {
             Server.log("injection impossible: " + e);
-            return false;
         }
     }
 

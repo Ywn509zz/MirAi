@@ -113,7 +113,7 @@ func label(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight, _ color: NSCol
 /// Fenêtre d'accueil : choisir le téléphone et la qualité, puis se connecter.
 final class HomeController: NSObject {
     let window: NSWindow
-    private let adb: Adb?
+    let adb: Adb?
     private let list = NSStackView()
     private let empty = label("", 13, .regular, Palette.muted)
     private let fps = NSSegmentedControl(labels: ["60", "90", "120", "144"], trackingMode: .selectOne,
@@ -131,6 +131,7 @@ final class HomeController: NSObject {
     private var rows: [DeviceRow] = []
     private var picked: Device?
     private var timer: Timer?
+    private var refreshing = false, refreshAgain = false   // fil principal
     var onConnect: ((Adb, Device) -> Void)?
     private var pairer: PairController?
 
@@ -148,6 +149,15 @@ final class HomeController: NSObject {
         window.isMovableByWindowBackground = true
         build()
         window.center()
+        // Liste relue dès que l'accueil redevient visible (le minuteur ne tourne pas pour rien
+        // pendant qu'il est fermé, réduit ou l'app masquée).
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(cameBack), name: NSWindow.didDeminiaturizeNotification, object: window)
+        nc.addObserver(self, selector: #selector(cameBack), name: NSApplication.didUnhideNotification, object: nil)
+    }
+
+    @objc private func cameBack() {
+        if timer?.isValid == true && window.isVisible { refreshDevices() }
     }
 
     private func build() {
@@ -273,7 +283,10 @@ final class HomeController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         refreshDevices()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in self?.refreshDevices() }
+        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            guard let self, self.window.isVisible, !self.window.isMiniaturized else { return }
+            self.refreshDevices()
+        }
     }
 
     func hide() {
@@ -287,9 +300,17 @@ final class HomeController: NSObject {
             connect.isEnabled = false
             return
         }
+        // Une seule lecture à la fois (adb connect peut être lent) ; une demande arrivée pendant
+        // la lecture en relance une juste après.
+        if refreshing { refreshAgain = true; return }
+        refreshing = true
         DispatchQueue.global(qos: .utility).async {
             let found = adb.devices()
-            DispatchQueue.main.async { self.render(found) }
+            DispatchQueue.main.async {
+                self.refreshing = false
+                self.render(found)
+                if self.refreshAgain { self.refreshAgain = false; self.refreshDevices() }
+            }
         }
     }
 

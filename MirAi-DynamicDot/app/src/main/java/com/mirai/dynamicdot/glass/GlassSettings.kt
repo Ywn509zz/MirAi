@@ -124,14 +124,17 @@ data class GlassSettings(
         }
 
         /** Côté SystemUI. Renvoie les valeurs par défaut si l'app ne répond pas. */
-        fun query(c: Context): GlassSettings = try {
+        fun query(c: Context): GlassSettings = queryOrNull(c) ?: GlassSettings()
+
+        /** Comme [query], mais null si l'app ne répond pas (pour savoir s'il faut réessayer). */
+        fun queryOrNull(c: Context): GlassSettings? = try {
             c.contentResolver.query(URI, null, null, null, null)?.use { cur ->
                 val m = HashMap<String, String?>()
                 while (cur.moveToNext()) m[cur.getString(0)] = cur.getString(1)
                 fromMap(m)
-            } ?: GlassSettings()
+            }
         } catch (t: Throwable) {
-            GlassSettings()
+            null
         }
     }
 }

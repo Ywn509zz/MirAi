@@ -7,6 +7,7 @@ import android.os.Looper
 import com.mirai.dynamicdot.dot.DotController
 import com.mirai.dynamicdot.dot.log
 import com.mirai.dynamicdot.dot.dlog
+import com.mirai.dynamicdot.glass.Dbg
 import com.mirai.dynamicdot.glass.SystemGlassHooks
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
@@ -57,20 +58,19 @@ class Entry : IXposedHookLoadPackage, IXposedHookZygoteInit {
             // One UI Home : seulement la fermeture vers le Dot
             "com.sec.android.app.launcher" -> if (lp.processName == lp.packageName) {
                 try { CloseToDot.install(lp.classLoader, "com.honeyspace.transition.anim.RectFSpringAnim") } catch (_: Throwable) {}
-                // en cours de mise au point : la destination modifiée n'est pas encore celle qu'utilise l'animation
-                // signal trop tardif lui aussi (la vidéo montrait l'app rejouée après la fermeture) : coupé
-                if (false) try { CloseToDot.installOneUiSignal(lp.classLoader) } catch (t: Throwable) { log("One UI Home : signal indisponible ($t)") }
-                if (false) try { CloseToDot.installOneUi(lp.classLoader) }
-                catch (t: Throwable) { log("One UI Home : fermeture vers le Dot indisponible ($t)") }
+                HomeSignal.install(lp.classLoader)
             }
 
             else -> if (lp.processName == lp.packageName && isLauncher(lp.classLoader)) {
                 try { CloseToDot.install(lp.classLoader, "com.android.quickstep.util.RectFSpringAnim") } catch (_: Throwable) {}
-                try {
+                HomeSignal.install(lp.classLoader)
+                // Diagnostic seulement (aucun effet) : posé si le journal de mise au point est actif au démarrage du launcher.
+                // Avant : une capture de pile et une ligne de journal à chaque geste accueil/récents.
+                if (Dbg.on(DBG_LOG)) try {
                     XposedHelpers.findAndHookMethod("android.view.InputMonitor", lp.classLoader, "pilferPointers",
                         object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
-                                log("pilfer (launcher) par ${Throwable().stackTrace.drop(2).take(6).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName }}")
+                                if (Dbg.on(DBG_LOG)) log("pilfer (launcher) par ${Throwable().stackTrace.drop(2).take(6).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName }}")
                             }
                         })
                 } catch (t: Throwable) { log("pilfer launcher non accroché : $t") }
@@ -125,7 +125,8 @@ class Entry : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 "android.view.InputMonitor", cl, "pilferPointers",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        dlog("pilfer appelé touching=${com.mirai.dynamicdot.panels.PanelManager.touching} par ${Throwable().stackTrace.drop(2).take(4).joinToString(" < ")}")
+                        // message (capture de pile comprise) construit seulement si le journal de mise au point est actif
+                        if (Dbg.on(DBG_LOG)) log("pilfer appelé touching=${com.mirai.dynamicdot.panels.PanelManager.touching} par ${Throwable().stackTrace.drop(2).take(4).joinToString(" < ")}")
                         if (com.mirai.dynamicdot.panels.PanelManager.touching) param.result = null
                     }
                 }
@@ -172,6 +173,8 @@ class Entry : IXposedHookLoadPackage, IXposedHookZygoteInit {
     companion object {
         const val SELF = "com.mirai.dynamicdot"
         const val SYSTEMUI = "com.android.systemui"
+        /** Même interrupteur que dlog (setprop debug.mirai.log 1), lu par Dbg (cache d'une seconde). */
+        private const val DBG_LOG = "debug.mirai.log"
         @Volatile private var started = false
         @Volatile var modulePath = ""
     }

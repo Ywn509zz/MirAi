@@ -8,8 +8,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.View
@@ -32,7 +30,7 @@ class PanelBackdrop {
     /** Le flou vient du système (en direct) : pas de capture, les boîtes sont du verre dépoli translucide. */
     var systemBlur = false
     var moving = false
-        set(v) { if (field != v) { field = v; views.forEach { (it as? BackdropView)?.onMoving(v); it.invalidate() } } }
+        set(v) { if (field != v) { field = v; views.forEach { it.invalidate() } } }
     // Verre en direct : le fond est recapturé en continu (12 images/s), le panneau ne se fige jamais
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -40,9 +38,13 @@ class PanelBackdrop {
     private var lastGlass = 0L
     // Le flou est calculé une fois par capture, sur la capture déjà minuscule : dessiner n'est plus qu'une image lissée,
     // donc rien de lourd à chaque image du glissement.
-    private val grabber = BackdropGrabber(scale = 0.07f, frameMs = 0L) { bmp, r ->
+    // Créée au premier start : avec le flou du système, aucune capture (ni fil de travail) n'est nécessaire.
+    private val grabberLazy = lazy { BackdropGrabber(scale = 0.07f, frameMs = 0L) { bmp, r ->
         worker.execute {
             val soft = try { Frost.blur(bmp, 3, 2) } catch (t: Throwable) { null }
+            // la capture matérielle n'a pas d'autre utilisateur : son tampon graphique est rendu tout de suite
+            // (au lieu d'attendre le ramasse-miettes)
+            bmp.recycle()
             main.post {
                 if (alive && soft != null) {
                     bitmap = soft; rect.set(r)
@@ -55,11 +57,22 @@ class PanelBackdrop {
                 }
             }
         }
-    }
+    } }
+    private val grabber by grabberLazy
 
-    fun attach(v: View) { if (v !in views) views += v }
-    fun start(root: View, screen: Rect) { if (!systemBlur) grabber.start(root, screen) }
-    fun stop() { alive = false; grabber.stop(); grabber.forgetSurface(); bitmap = null; views.clear() }
+    /** Vue à invalider à chaque capture. Rien après stop() (le fond ne sert plus). */
+    fun attach(v: View) { if (alive && v !in views) views += v }
+    /** Vue retirée de l'écran (carte remplacée par un rebuild…) : plus rien à invalider, et elle n'est plus retenue. */
+    fun detach(v: View) { views.remove(v) }
+    // alive : un start posté (post) peut arriver après stop() ; il relançait alors une capture sans fin
+    fun start(root: View, screen: Rect) { if (!systemBlur && alive) grabber.start(root, screen) }
+    /** Fin du fond : après stop() il ne redémarre jamais, on rend donc la capture, son fil et celui du flou. */
+    fun stop() {
+        alive = false
+        if (grabberLazy.isInitialized()) { grabber.stop(); grabber.forgetSurface(); grabber.release() }
+        bitmap = null; views.clear()
+        worker.shutdown()
+    }
 }
 
 /** Fond plein écran : la capture, très floutée et assombrie, comme sous les panneaux iOS. */
@@ -72,17 +85,8 @@ class BackdropView(ctx: Context, private val backdrop: PanelBackdrop, private va
     private val dst = RectF()
     private val loc = IntArray(2)
 
-    private var blur: RenderEffect? = null
-
-    /** Pendant le mouvement : pas de flou plein écran (trop lourd pour le GPU) — la capture, très réduite puis
-     *  agrandie en lissé, est déjà floue ; le flou fin revient quand le panneau est posé. */
-    fun onMoving(m: Boolean) {}
-
     init {
         backdrop.attach(this)
-        // La capture est déjà réduite (25 %) : l'agrandir en lissé la floute presque assez ;
-        // un petit flou en plus donne le rendu final sans payer un gros flou plein écran.
-        val r = 10f * resources.displayMetrics.density
     }
 
     override fun onDraw(c: Canvas) {
@@ -122,6 +126,11 @@ open class GlassBox(ctx: Context, private val backdrop: PanelBackdrop, var radiu
         setWillNotDraw(false)
         backdrop.attach(this)
     }
+
+    // Inscrite seulement tant qu'elle est à l'écran : les cartes retirées par un rebuild restaient dans la liste
+    // du fond (retenues et invalidées à chaque capture) jusqu'à la fermeture du panneau.
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); backdrop.attach(this) }
+    override fun onDetachedFromWindow() { backdrop.detach(this); super.onDetachedFromWindow() }
 
     override fun dispatchDraw(c: Canvas) {
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
@@ -174,8 +183,6 @@ object Tone {
     const val GREEN = 0xFF30D158.toInt()
     const val ORANGE = 0xFFFF9F0A.toInt()
     const val PURPLE = 0xFF8E6BFF.toInt()
-    const val LILAC = 0xFFD88CFF.toInt()
-    const val RED = 0xFFFF453A.toInt()
 }
 
 
@@ -185,7 +192,7 @@ object Frost {
         val soft = src.copy(Bitmap.Config.ARGB_8888, true)
         val w = soft.width; val h = soft.height
         val px = IntArray(w * h); soft.getPixels(px, 0, w, 0, 0, w, h)
-        val a = IntArray(w * h); val tmp = IntArray(maxOf(w, h))
+        val tmp = IntArray(maxOf(w, h))
         repeat(passes) {
             for (y in 0 until h) { box(px, y * w, 1, w, radius, tmp) }
             for (x in 0 until w) { box(px, x, w, h, radius, tmp) }

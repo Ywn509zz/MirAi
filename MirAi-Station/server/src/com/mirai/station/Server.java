@@ -49,7 +49,7 @@ public final class Server {
     private VirtualDisplay display;
     private Windows windows;
     private DataOutputStream out;
-    private boolean panelOff;
+    private volatile boolean panelOff;   // écrit par le fil des commandes, relu en fin de session
     private boolean boost = true;
     private int tcpPort;
     private int macHz;
@@ -97,42 +97,49 @@ public final class Server {
             for (Display.Mode m : main.getSupportedModes()) panelHz = Math.max(panelHz, m.getRefreshRate());
         }
         Refresh.recover();
-        refresh.apply(panelHz, macHz);
-        display = createDisplay(dm);
-        int displayId = display.getDisplay().getDisplayId();
-        log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi, " + fps + " i/s demandées");
-
-        freeform(displayId);
-        startDesktop(displayId);
-        windows = new Windows(displayId);
-        daemon(windows, "station-windows");
-
-        out = new DataOutputStream(new java.io.BufferedOutputStream(video.out, 64 * 1024));
-        Input input = new Input(displayId);
-
-        Clipboard clip = null;
+        // Tout ce qui modifie le téléphone est dans le try : un échec en cours de route
+        // (écran virtuel refusé…) remet quand même la fréquence d'affichage.
+        boolean panelTouched = false;
         try {
-            clip = new Clipboard();
-            clip.listen(text -> send(5, text.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            log("presse-papiers indisponible : " + e);
-        }
-        final Clipboard clipboard = clip;
-        daemon(() -> readControl(control, input, clipboard), "station-control");
-        if (panelOff) Panel.set(false);
-        if (boost) { perf = new Perf(); if (!perf.apply()) perf = null; }
+            refresh.apply(panelHz, macHz);
+            display = createDisplay(dm);
+            int displayId = display.getDisplay().getDisplayId();
+            log("écran virtuel " + displayId + " " + width + "x" + height + " @" + dpi + "dpi, " + fps + " i/s demandées");
 
-        try {
+            freeform(displayId);
+            startDesktop(displayId);
+            windows = new Windows(displayId);
+            daemon(windows, "station-windows");
+
+            out = new DataOutputStream(new java.io.BufferedOutputStream(video.out, 64 * 1024));
+            Input input = new Input(displayId);
+
+            Clipboard clip = null;
+            try {
+                clip = new Clipboard();
+                clip.listen(text -> send(5, text.getBytes(StandardCharsets.UTF_8)));
+            } catch (Exception e) {
+                log("presse-papiers indisponible : " + e);
+            }
+            final Clipboard clipboard = clip;
+            daemon(() -> readControl(control, input, clipboard), "station-control");
+            panelTouched = true;
+            if (panelOff) Panel.set(false);
+            if (boost) { perf = new Perf(); if (!perf.apply()) perf = null; }
+
             encodeLoop();
         } catch (IOException e) {
             log("Mac déconnecté");
+        } catch (Exception e) {
+            // La cause reste visible dans le journal du Mac (System.exit ci-dessous l'avalerait).
+            log("session interrompue : " + e);
         } finally {
             running = false;
-            if (panelOff) Panel.set(true);
+            if (panelTouched && panelOff) Panel.set(true);
             if (perf != null) perf.restore();
             refresh.restore();
             if (windows != null) windows.publish("");
-            display.release();
+            if (display != null) display.release();
             video.close();
             control.close();
             log("écran virtuel fermé");
@@ -180,10 +187,7 @@ public final class Server {
     /** L'écran virtuel passe en mode fenêtres : chaque app lancée dessus s'ouvre en fenêtre. */
     private static void freeform(int displayId) {
         try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            android.os.IBinder b = (android.os.IBinder) sm.getMethod("getService", String.class).invoke(null, "window");
-            Object wm = Class.forName("android.view.IWindowManager$Stub")
-                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+            Object wm = Sys.service("window", "android.view.IWindowManager$Stub");
             wm.getClass().getMethod("setWindowingMode", int.class, int.class).invoke(wm, displayId, 5);
         } catch (Exception e) {
             log("mode fenêtres indisponible : " + e);
@@ -193,10 +197,8 @@ public final class Server {
     /** Lance le bureau MirAi (plein écran, toujours derrière les fenêtres). */
     private static void startDesktop(int displayId) {
         try {
-            Process p = Runtime.getRuntime().exec(new String[] {
-                    "am", "start", "--display", String.valueOf(displayId),
-                    "--windowingMode", "1", "--activityType", "2", "-n", DESKTOP });
-            p.waitFor();
+            Sys.exec("am", "start", "--display", String.valueOf(displayId),
+                    "--windowingMode", "1", "--activityType", "2", "-n", DESKTOP);
         } catch (Exception e) {
             log("bureau MirAi introuvable : " + e);
         }
@@ -376,17 +378,26 @@ public final class Server {
                         break;
                     }
                     default:
+                        // Flux désynchronisé : la suite serait illisible, on termine proprement
+                        // (écran et réglages remis) plutôt que de garder une session sans commandes.
                         log("message inconnu " + type);
+                        running = false;
                         return;
                 }
             }
         } catch (IOException e) {
             running = false;
+        } catch (RuntimeException e) {
+            // Sinon le gestionnaire par défaut d'app_process tuerait le process sans rien remettre.
+            log("commandes : " + e);
+            running = false;
         }
     }
 
     private static String readText(DataInputStream in) throws IOException {
-        byte[] b = new byte[in.readInt()];
+        int n = in.readInt();
+        if (n < 0) throw new IOException("longueur de texte invalide : " + n);
+        byte[] b = new byte[n];
         in.readFully(b);
         return new String(b, StandardCharsets.UTF_8);
     }

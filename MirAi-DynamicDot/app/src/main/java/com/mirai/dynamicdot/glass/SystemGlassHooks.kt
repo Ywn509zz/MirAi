@@ -34,11 +34,9 @@ object SystemGlassHooks {
         hook("volume") { volume(cl) }
         hook("menu marche/arrêt") { powerMenu(cl) }
         hook("journal des fenêtres") { windowLog() }
+        // One UI : son flou natif est repris tel quel (conteneur repéré par oneUiQs, marqué BLUR_TAG, géré dans drawBackground)
         if (!com.mirai.dynamicdot.dot.DotController.ONE_UI) hook("fonds des volets (transparents)") { clearScrims(cl) }
-        else {
-            hook("flou des volets One UI") { oneUiBlur(cl) }
-            hook("icône visage One UI (remplacée par le Dot)") { oneUiFaceIcon(cl) }
-        }
+        else hook("icône visage One UI (remplacée par le Dot)") { oneUiFaceIcon(cl) }
     }
 
     /**
@@ -49,6 +47,8 @@ object SystemGlassHooks {
      */
     private fun clearScrims(cl: ClassLoader) {
         val cls = XposedHelpers.findClass("$P.scrim.ScrimView", cl)
+        // Lue à chaque image : résolue une seule fois (absente : opacité 1, comme avant)
+        val viewAlpha = try { XposedHelpers.findMethodBestMatch(cls, "getViewAlpha", *emptyArray<Class<*>>()) } catch (_: Throwable) { null }
         XposedBridge.hookAllMethods(cls, "onDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!SystemGlass.settings.enabled) return
@@ -56,19 +56,13 @@ object SystemGlassHooks {
                 when (scrimName(v)) {
                     "scrim_notifications" -> param.result = null
                     "scrim_behind" -> {
-                        val a = try { XposedHelpers.callMethod(v, "getViewAlpha") as Float } catch (_: Throwable) { 1f }
-                        ScrimBlur.draw(param.args[0] as Canvas, v, a)
-                        param.result = null
+                        val a = try { viewAlpha?.invoke(v) as? Float } catch (_: Throwable) { null } ?: 1f
+                        // false : rendu logiciel avec une capture matérielle, le voile d'origine se dessine
+                        if (ScrimBlur.draw(param.args[0] as Canvas, v, a)) param.result = null
                     }
                 }
             }
         })
-    }
-
-    /** One UI floute derrière ses volets : on garde ce flou natif, et le verre des cartes s'en sert comme fond. */
-    private fun oneUiBlur(cl: ClassLoader) {
-        // le conteneur est repéré pendant le parcours du volet (oneUiQs) et marqué BLUR_TAG ; drawBackground fait le reste
-        XposedHelpers.findClass("$P.statusbar.phone.CapturedBlurContainer", cl)
     }
 
     /** L'animation de visage du Dot remplace celle de One UI sur l'écran verrouillé. */
@@ -123,20 +117,33 @@ object SystemGlassHooks {
         val radii8 = FloatArray(8)
         val radii4 = FloatArray(4)
         val rect = RectF()
-        XposedHelpers.findAndHookMethod("$P.statusbar.notification.row.NotificationBackgroundView", cl,
+        val cls = XposedHelpers.findClass("$P.statusbar.notification.row.NotificationBackgroundView", cl)
+        // Champs lus à chaque image : résolus une seule fois (avant : recherche par nom à chaque lecture).
+        // S'il en manque un sur cette ROM, l'accroche n'est pas posée : même rendu qu'avant (l'erreur partait
+        // avant tout dessin), sans une trace d'erreur par carte et par image dans le journal.
+        fun field(n: String) = XposedHelpers.findField(cls, n)
+        val fExpanding = field("mExpandAnimationRunning")
+        val fBackground = field("mBackground")
+        val fWidth = field("mActualWidth")
+        val fClipTop = field("mClipTopAmount")
+        val fBottomClips = field("mBottomAmountClips")
+        val fClipBottom = field("mClipBottomAmount")
+        val fHeight = field("mActualHeight")
+        val fRadii = field("mCornerRadii")
+        XposedHelpers.findAndHookMethod(cls,
             "onDraw", Canvas::class.java, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (!SystemGlass.enabled(Zone.NOTIFICATIONS)) return
                     val v = param.thisObject as View
                     val c = param.args[0] as Canvas
-                    if (XposedHelpers.getBooleanField(v, "mExpandAnimationRunning")) return
-                    if (XposedHelpers.getObjectField(v, "mBackground") as? Drawable == null) return
-                    val w = XposedHelpers.getIntField(v, "mActualWidth").takeIf { it > 0 } ?: v.width
-                    val top = XposedHelpers.getIntField(v, "mClipTopAmount")
-                    val clipBottom = if (XposedHelpers.getBooleanField(v, "mBottomAmountClips")) XposedHelpers.getIntField(v, "mClipBottomAmount") else 0
-                    val bottom = XposedHelpers.getIntField(v, "mActualHeight") - clipBottom
+                    if (fExpanding.getBoolean(v)) return
+                    if (fBackground.get(v) as? Drawable == null) return
+                    val w = fWidth.getInt(v).takeIf { it > 0 } ?: v.width
+                    val top = fClipTop.getInt(v)
+                    val clipBottom = if (fBottomClips.getBoolean(v)) fClipBottom.getInt(v) else 0
+                    val bottom = fHeight.getInt(v) - clipBottom
                     if (bottom - top < 4) return
-                    (XposedHelpers.getObjectField(v, "mCornerRadii") as? FloatArray)?.copyInto(radii8)
+                    (fRadii.get(v) as? FloatArray)?.copyInto(radii8)
                     radii4[0] = radii8[0]; radii4[1] = radii8[2]; radii4[2] = radii8[4]; radii4[3] = radii8[6]
                     rect.set(0f, top.toFloat(), w.toFloat(), bottom.toFloat())
                     if (SystemGlass.draw(c, v, v, rect, radii4)) {
@@ -154,10 +161,14 @@ object SystemGlassHooks {
 
     private fun quickSettings(cl: ClassLoader) {
         val tile = XposedHelpers.findClass("$P.qs.tileimpl.QSTileViewImpl", cl)
+        var radiusId = -1 // identifiant de qs_corner_radius : la recherche par nom est lente, faite une fois (0 = absent)
         val wrap = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val v = param.thisObject as View
-                val id = v.resources.getIdentifier("qs_corner_radius", "dimen", P)
+                // Déjà marquée : mark() ignorerait tout, inutile de recalculer le rayon (handleStateChanged est fréquent)
+                if (v.getTag(SystemGlass.TAG_KEY) != null) return
+                if (radiusId < 0) radiusId = v.resources.getIdentifier("qs_corner_radius", "dimen", P)
+                val id = radiusId
                 val r = if (id != 0) v.resources.getDimension(id) else dp(v, 28f)
                 SystemGlass.mark(v, Zone.QUICK_SETTINGS, SystemGlass.radiusOf(v.background, r))
             }
@@ -177,6 +188,7 @@ object SystemGlassHooks {
                 val radius = (XposedHelpers.getObjectField(d, "mDialogCornerRadius") as? Int)?.toFloat() ?: 0f
                 for (f in listOf("mDialogRowsView", "mRingerAndDrawerContainer", "mSettingsView", "mODICaptionsView")) {
                     val v = try { XposedHelpers.getObjectField(d, f) as? View } catch (t: Throwable) { null } ?: continue
+                    if (v.getTag(SystemGlass.TAG_KEY) != null) continue // déjà marquée : mark() ne ferait rien
                     SystemGlass.mark(v, Zone.VOLUME, if (radius > 0f) radius else SystemGlass.radiusOf(v.background, dp(v, 24f)))
                 }
             }
@@ -194,8 +206,9 @@ object SystemGlassHooks {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val root = (param.thisObject as Dialog).window?.decorView ?: return
                 // les boutons sont ajoutés après coup : on habille à chaque mise en page
+                // (hors de l'accroche : une exception ici ferait tomber SystemUI)
                 root.viewTreeObserver.addOnGlobalLayoutListener(ViewTreeObserver.OnGlobalLayoutListener {
-                    wrapTree(root, Zone.POWER_MENU, root)
+                    try { wrapTree(root, Zone.POWER_MENU, root) } catch (_: Throwable) {}
                 })
             }
         })
@@ -226,22 +239,26 @@ object SystemGlassHooks {
                 val view = param.args.getOrNull(0) as? View ?: return
                 val lp = param.args.getOrNull(1) as? WindowManager.LayoutParams ?: return
                 log("fenêtre SystemUI : « ${lp.title} » (${view.javaClass.name}, type ${lp.type})")
+                // Rectangle de travail propre à cette fenêtre (certaines fenêtres de SystemUI ont leur propre fil)
+                val tmp = android.graphics.Rect()
                 // One UI : le volet réglages est fait de classes Samsung ; on repère ses blocs à chaque mise en page
                 if (com.mirai.dynamicdot.dot.DotController.ONE_UI && lp.title?.toString() != "NotificationShade" && !lp.title.toString().startsWith("MirAi")) {
-                    view.viewTreeObserver.addOnGlobalLayoutListener { try { oneUiQs(view) } catch (_: Throwable) {} }
+                    view.viewTreeObserver.addOnGlobalLayoutListener { try { oneUiQs(view, tmp) } catch (_: Throwable) {} }
                 }
                 // One UI ouvre cette fenêtre à chaque utilisation de la caméra avant (Face ID, selfie) pour dessiner
                 // un anneau noir animé autour du trou : le Dot entoure déjà la caméra, on la rend invisible.
                 if (com.mirai.dynamicdot.dot.DotController.ONE_UI && lp.title?.toString() == "ScreenDecorOverlay") {
-                    view.clipBounds = android.graphics.Rect(0, 0, 0, 0)
+                    view.clipBounds = NO_CLIP
                     view.viewTreeObserver.addOnPreDrawListener {
-                        if (view.clipBounds?.isEmpty != true) view.clipBounds = android.graphics.Rect(0, 0, 0, 0); true
+                        // hors de l'accroche : une exception ici ferait tomber SystemUI ; getClipBounds(tmp) n'alloue rien
+                        try { if (!view.getClipBounds(tmp) || !tmp.isEmpty) view.clipBounds = NO_CLIP } catch (_: Throwable) {}
+                        true
                     }
                 }
                 // Always On Display : il est dessiné dans la fenêtre du volet ; le cadenas du Dot y est ajouté
                 if (lp.title?.toString() == "NotificationShade") com.mirai.dynamicdot.dot.DotController.shadeRoot = java.lang.ref.WeakReference(view)
                 if (lp.title?.toString() == "NotificationShade" && com.mirai.dynamicdot.dot.DotController.ONE_UI) {
-                    view.viewTreeObserver.addOnGlobalLayoutListener { try { oneUiQs(view) } catch (_: Throwable) {} }
+                    view.viewTreeObserver.addOnGlobalLayoutListener { try { oneUiQs(view, tmp) } catch (_: Throwable) {} }
                 }
             }
         })
@@ -256,10 +273,32 @@ object SystemGlassHooks {
     private const val BLUR_TAG = 0x7E4D4956
     private const val HIDE_TAG = 0x7E4D4957
     private const val CLIP_TAG = 0x7E4D4958
+    private const val NAME_TAG = 0x7E4D4959
 
-    private fun oneUiQs(v: View) {
+    /** Découpe vide (posée par copie : View.setClipBounds ne garde pas cet objet). */
+    private val NO_CLIP = android.graphics.Rect()
+
+    /** Nom court de chaque classe de vue, calculé une fois (getSimpleName alloue une chaîne à chaque appel). */
+    private val simpleNames = java.util.concurrent.ConcurrentHashMap<Class<*>, String>()
+
+    private class IdName(val id: Int, val name: String)
+
+    /**
+     * Nom de ressource de l'id de [v] (« » sans id), gardé sur la vue : oneUiQs repasse sur chaque vue à chaque
+     * mise en page, et la recherche (appel natif) ne donne jamais autre chose pour le même id.
+     */
+    private fun entryName(v: View): String {
+        val id = v.id
+        if (id == View.NO_ID) return ""
+        (v.getTag(NAME_TAG) as? IdName)?.let { if (it.id == id) return it.name }
+        val n = try { v.resources.getResourceEntryName(id) } catch (_: Throwable) { "" }
+        v.setTag(NAME_TAG, IdName(id, n))
+        return n
+    }
+
+    private fun oneUiQs(v: View, tmp: android.graphics.Rect) {
         if (v.id != View.NO_ID && v.getTag(BLUR_TAG) == null) {
-            val n = try { v.resources.getResourceEntryName(v.id) } catch (_: Throwable) { "" }
+            val n = entryName(v)
             v.setTag(BLUR_TAG, n == "captured_blur_container")
             // icônes et animation « autour de la caméra » de One UI pendant la reconnaissance faciale : le Dot les remplace
             if (n == "bouncer_lock_icon" || n == "sec_lock_icon" || n == "keyguard_punch_hole_vi_animation_view") v.setTag(HIDE_TAG, true)
@@ -267,12 +306,13 @@ object SystemGlassHooks {
             // (le bouton « réessayer » reste visible : on ne masque que l'icône et le message)
             if (n == "sec_lock_icon_view" || n == "bouncer_lock_icon_view" || n == "keyguard_biometric_error_text") v.setTag(CLIP_TAG, true)
         }
-        if (v.getTag(CLIP_TAG) == true && (v.clipBounds == null || !v.clipBounds.isEmpty)) {
-            v.clipBounds = android.graphics.Rect(0, 0, 0, 0)
+        // getClipBounds(tmp) : sans découpe (false) ou découpe non vide → on la vide (le getter allouait une copie)
+        if (v.getTag(CLIP_TAG) == true && (!v.getClipBounds(tmp) || !tmp.isEmpty)) {
+            v.clipBounds = NO_CLIP
         }
         if (v.getTag(SystemGlass.TAG_KEY) == null && v.background != null && v.width > 0) {
-            val name = v.javaClass.simpleName
-            val idName = if (v.id != View.NO_ID) try { v.resources.getResourceEntryName(v.id) } catch (_: Throwable) { "" } else ""
+            val name = simpleNames.getOrPut(v.javaClass) { v.javaClass.simpleName }
+            val idName = entryName(v)
             val radius = when {
                 idName in oneUiIds -> SystemGlass.radiusOf(v.background, dp(v, 26f))
                 name == "LargeTileView" -> v.height / 2f
@@ -283,7 +323,7 @@ object SystemGlassHooks {
             // Les boutons ronds portent la couleur « activé » : on la garde presque opaque, le verre n'apparaît qu'au bord
             if (radius > 0f) SystemGlass.mark(v, Zone.QUICK_SETTINGS, radius, if (name == "QSIconViewImpl" || name == "LargeTileView") 235 else -1)
         }
-        if (v is ViewGroup) for (i in 0 until v.childCount) oneUiQs(v.getChildAt(i))
+        if (v is ViewGroup) for (i in 0 until v.childCount) oneUiQs(v.getChildAt(i), tmp)
     }
 
     /** Arbre de vues de toutes les fenêtres de SystemUI, dans le journal (commande « dump_ui »). */

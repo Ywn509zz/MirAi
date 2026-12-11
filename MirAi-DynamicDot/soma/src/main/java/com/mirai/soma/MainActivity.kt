@@ -113,13 +113,23 @@ class MainActivity : Activity() {
 
         intent.getStringExtra("conversation")?.let { id -> store.all().find { it.id == id }?.let { open(it) } }
         render()
-        // Test depuis adb (builds de débogage seulement) : am start -n com.mirai.soma/.MainActivity --es ask "…"
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
-            intent.getStringExtra("ask")?.let { q -> root.post { ask(q) } }
+        debugAsk(intent)
     }
 
     override fun onNewIntent(i: android.content.Intent) {
         super.onNewIntent(i)
+        debugAsk(i)
+    }
+
+    override fun onDestroy() {
+        // activité recréée (rotation, thème…) : l'ancienne animation n'écrit plus dans des vues détachées.
+        // La réponse reste enregistrée (Llm.ask → store.save).
+        writer?.cancel()
+        super.onDestroy()
+    }
+
+    /** Test depuis adb (builds de débogage seulement) : am start -n com.mirai.soma/.MainActivity --es ask "…" */
+    private fun debugAsk(i: Intent) {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
             i.getStringExtra("ask")?.let { q -> root.post { ask(q) } }
     }
@@ -155,14 +165,17 @@ class MainActivity : Activity() {
         })
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         bar.addView(glassButton(this, "⌕") { showDrawer(true); search.requestFocus() })
-        bar.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_person)
-            scaleType = ImageView.ScaleType.CENTER
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF3B2F7A.toInt(), 0xFF1E2A6B.toInt())).apply {
-                shape = GradientDrawable.OVAL
-            }
-        }, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginStart = dp(8f) })
+        bar.addView(avatar(), LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginStart = dp(8f) })
         return bar
+    }
+
+    /** Pastille du profil (barre du haut et menu). */
+    private fun avatar() = ImageView(this).apply {
+        setImageResource(R.drawable.ic_person)
+        scaleType = ImageView.ScaleType.CENTER
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF3B2F7A.toInt(), 0xFF1E2A6B.toInt())).apply {
+            shape = GradientDrawable.OVAL
+        }
     }
 
     /** Carte affichée tant que Sōma n'est pas l'assistant du téléphone. */
@@ -229,10 +242,13 @@ class MainActivity : Activity() {
     private fun updateLast(t: CharSequence) {
         val wrap = messages.getChildAt(messages.childCount - 1) as? FrameLayout ?: return
         val tv = wrap.getChildAt(0) as? TextView ?: return
-        val lines = tv.lineCount
+        // La bulle est en largeur WRAP_CONTENT : setText() jette sa mise en page (lineCount retombe à 0).
+        // Comparer avec le nombre de lignes après setText revenait donc à « une mise en page existait » :
+        // on garde exactement ce comportement (suivre le texte à chaque image), sans la seconde lecture.
+        val laidOut = tv.lineCount != 0
         tv.text = t
         // suivre le texte sans voler le focus du champ de saisie
-        if (tv.lineCount != lines) scroll.post { scroll.smoothScrollTo(0, messages.height) }
+        if (laidOut) scroll.post { scroll.smoothScrollTo(0, messages.height) }
     }
 
     private var writer: Typewriter? = null
@@ -243,9 +259,10 @@ class MainActivity : Activity() {
         val conv = conversation
         conv.messages.add(Message(false, "…"))
         val at = conv.messages.size - 1
-        writer?.cancel()
-        val tw = Typewriter(Theme.TEXT, onText = { t -> if (conv === conversation) updateLast(t) }) {
-            writer = null
+        writer?.cancel()  // l'ancienne animation est arrêtée pour de bon (la génération précédente peut encore envoyer du texte)
+        lateinit var tw: Typewriter
+        tw = Typewriter(Theme.TEXT, onText = { t -> if (conv === conversation) updateLast(t) }) {
+            if (writer === tw) writer = null
             background.state = SomaBackground.State.IDLE
         }
         tw.onWriting = { background.state = SomaBackground.State.ANSWERING }
@@ -275,7 +292,8 @@ class MainActivity : Activity() {
                     .setDuration(280).setInterpolator(spring).start()
             }
         }
-        refreshRecents()
+        // menu caché : inutile de relire toutes les conversations, showDrawer(true) le fera à l'ouverture
+        if (drawer.visibility == View.VISIBLE) refreshRecents()
     }
 
     private fun open(c: Conversation) {
@@ -341,19 +359,13 @@ class MainActivity : Activity() {
             background = Theme.glass(this@MainActivity, 18f, 0x991A1D3A.toInt())
             setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
         }
-        profile.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_person)
-            scaleType = ImageView.ScaleType.CENTER
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF3B2F7A.toInt(), 0xFF1E2A6B.toInt())).apply {
-                shape = GradientDrawable.OVAL
-            }
-        }, LinearLayout.LayoutParams(dp(42f), dp(42f)))
+        profile.addView(avatar(), LinearLayout.LayoutParams(dp(42f), dp(42f)))
         val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12f), 0, 0, 0) }
         names.addView(Theme.label(this, "Sur cet appareil", 15.5f))
         names.addView(Theme.label(this, "Sōma · local, sans compte", 12.5f, Theme.MUTED))
         profile.addView(names)
         d.addView(profile, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12f) })
-        refreshRecents()
+        // les récents sont remplis par showDrawer(true), juste avant que le menu apparaisse
         return d
     }
 

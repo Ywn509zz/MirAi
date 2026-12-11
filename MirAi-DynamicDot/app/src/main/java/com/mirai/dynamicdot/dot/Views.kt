@@ -38,9 +38,11 @@ import kotlin.math.sin
  * puis un retour doux, sans oscillation visible.
  */
 class Spring(private val w: Double = 7.2, private val z: Double = 0.74) : TimeInterpolator {
+    /** Pulsation amortie : constante, calculée une fois plutôt qu'à chaque image. */
+    private val wd = w * Math.sqrt(1 - z * z)
+
     override fun getInterpolation(t: Float): Float {
         if (t >= 1f) return 1f
-        val wd = w * Math.sqrt(1 - z * z)
         val x = 1.0 - exp(-z * w * t * 1.9) * (cos(wd * t * 1.9) + z * w / wd * sin(wd * t * 1.9))
         return x.toFloat()
     }
@@ -122,12 +124,12 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
     private var secWobble = 0f
     private var secAnim: ValueAnimator? = null
     val secGap get() = 6f * density
-    val hasSecondary get() = secView != null || secT > 0.001f
 
     // Verre liquide
     var glass = GlassSettings()
         set(v) { field = v; invalidate() }
-    private val glassRenderer = GlassRenderer(density)
+    // créé seulement au premier dessin en verre (le Dot reste noir pour l'instant : jamais utilisé)
+    private val glassRenderer by lazy { GlassRenderer(density) }
     private var backdrop: Bitmap? = null
     private val backdropRect = Rect()
     private val onScreen = IntArray(2)
@@ -149,18 +151,13 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
 
     fun setFillNow(f: Float) { fill = f; invalidate() }
 
+    // L'appui long d'Android est coupé (setIsLongpressEnabled(false)) : il passe par [longPress], plus court
     private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onShowPress(e: MotionEvent) {}
         override fun onDown(e: MotionEvent) = true
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (longFired) return true
             if (secView != null && secRect.contains(e.x, e.y)) c.onSecondaryTap() else c.onTap()
             return true
-        }
-        override fun onLongPress(e: MotionEvent) { pressOut(); c.onLongPress() }
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (abs(vy) < abs(vx)) return false
-            return false
         }
     })
 
@@ -227,7 +224,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         }
 
         // Pas de flou sur la forme : il transformait la pilule en gros flou noir au milieu de la transition
-        val peak = 0f
+        // (d'où [motionBlur] laissé sans effet)
         // Façon Dynamic Island : la largeur part avec un net rebond, la hauteur suit plus amortie,
         // ce qui donne l'étirement caractéristique de la forme.
         // retour d'une app : rebond franc (iOS) ; sinon le ressort habituel, plus sage
@@ -247,18 +244,13 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
                 pt = st + (tt - st) * th2
                 pr = sr + (tr - sr) * th2
                 fill = sf + (tf - sf) * f
-                if (peak > 0f) {
-                    val b = if (f < 0.5f) peak * sin(Math.PI * f / 0.5).toFloat() else 0f
-                    setRenderEffect(if (b > 0.5f) RenderEffect.createBlurEffect(b, b, Shader.TileMode.DECAL) else null)
-                }
                 if (secView != null) layoutSecondary()
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
-                override fun onAnimationCancel(a: Animator) { cancelled = true; setRenderEffect(null) }
+                override fun onAnimationCancel(a: Animator) { cancelled = true }
                 override fun onAnimationEnd(a: Animator) {
-                    setRenderEffect(null)
                     if (cancelled) return
                     pw = tw.toFloat(); ph = th.toFloat(); pr = tr; fill = tf; pt = tt
                     invalidate()
@@ -309,6 +301,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
 
     /** Relâché trop tôt : la forme revient en ressort. */
     fun cancelCollapseDrag() {
+        anim?.cancel()
         val from = floatArrayOf(pw, ph, pr)
         val v = current
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -338,22 +331,6 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
                 val k = (sin(f * Math.PI * 1.6) * exp(-4.0 * f)).toFloat()
                 pivotX = width / 2f; pivotY = top0() + ph / 2f
                 scaleX = 1f + amount * k; scaleY = 1f + amount * 1.3f * k
-            }
-            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(a: Animator) { scaleX = 1f; scaleY = 1f } })
-            start()
-        }
-    }
-
-    /** Rebond quand une app rentre dans le Dot : il gonfle d'un coup puis revient en oscillant (iOS). */
-    fun gulp() {
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 620
-            addUpdateListener {
-                val f = it.animatedFraction
-                // impulsion amortie : +12 % en largeur, +18 % en hauteur, deux petites oscillations
-                val k = (sin(f * Math.PI * 2.2) * exp(-4.2 * f)).toFloat()
-                pivotX = width / 2f; pivotY = top0() + ph / 2f
-                scaleX = 1f + 0.12f * k; scaleY = 1f + 0.18f * k
             }
             addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(a: Animator) { scaleX = 1f; scaleY = 1f } })
             start()
@@ -511,8 +488,7 @@ class PillView(ctx: Context, var geo: Geometry, private val c: DotController) : 
         if (sh != null && canvas.isHardwareAccelerated && !secRect.isEmpty) {
             sh.setFloatUniform("s1", rect.centerX(), rect.centerY(), rect.width() / 2f, rect.height() / 2f)
             sh.setFloatUniform("r1", r)
-            if (secRect.isEmpty) sh.setFloatUniform("s2", 0f, 0f, 0f, 0f)
-            else sh.setFloatUniform("s2", secRect.centerX(), secRect.centerY(), secRect.width() / 2f, secRect.height() / 2f)
+            sh.setFloatUniform("s2", secRect.centerX(), secRect.centerY(), secRect.width() / 2f, secRect.height() / 2f)
             sh.setFloatUniform("r2", min(secRect.width(), secRect.height()) / 2f)
             sh.setFloatUniform("k", k)
             sh.setFloatUniform("fillColor", 0f, 0f, 0f, fillAlpha)
@@ -655,8 +631,15 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         get() = paint.color
         set(v) { if (paint.color != v) { paint.color = v; invalidate() } }
 
+    // Réaffecté à chaque rendu par le Dot : rien à faire si la valeur ne change pas. À la pause, une seule
+    // boucle d'image (celle en attente est retirée) pour que les barres se posent.
     var playing = false
-        set(v) { field = v; sync(); if (!v) postOnAnimation(frame); invalidate() }
+        set(v) {
+            if (field == v) return
+            field = v; sync()
+            if (!v) { removeCallbacks(frame); postOnAnimation(frame) }
+            invalidate()
+        }
 
     private val frame = object : Runnable {
         override fun run() {
@@ -711,7 +694,8 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
         // barres fines, espacées d'un peu plus que leur largeur (comme sur l'iPhone)
         val bw = width / (n + (n - 1) * GAP)
         for (i in 0 until n) {
-            val bh = (height * level[i]).coerceIn(bw, height.toFloat())
+            // (pas de coerceIn : il lève une exception si la vue est moins haute qu'une barre n'est large)
+            val bh = (height * level[i]).coerceAtLeast(bw).coerceAtMost(height.toFloat())
             val x = i * bw * (1f + GAP)
             val top = (height - bh) / 2f
             canvas.drawRoundRect(x, top, x + bw, top + bh, bw / 2f, bw / 2f, paint)
@@ -729,13 +713,17 @@ class EqView(ctx: Context, barColor: Int) : View(ctx) {
 
 /** Pictogrammes dessinés au trait : pas de ressources à charger dans SystemUI. */
 class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
-    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, LOCK, SEND, REPLY, HEADPHONES, BELL, BELL_OFF, VIBRATE, REC, ARROW, ANC, TRANSPARENCY, ADAPTIVE, NOISE_OFF, HEART, HEART_FILLED, SPEAKER }
+    enum class Kind { PLAY, PAUSE, NEXT, PREV, PHONE, HANG_UP, TIMER, SEND, REPLY, HEADPHONES, BELL, BELL_OFF, VIBRATE, REC, ARROW, ANC, TRANSPARENCY, ADAPTIVE, NOISE_OFF, HEART, HEART_FILLED, SPEAKER }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = glyphColor
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+
+    /** Tracé réutilisé d'un dessin à l'autre (pas d'allocation à chaque dessin). */
+    private val path = Path()
+    private inline fun shape(build: Path.() -> Unit): Path { path.reset(); path.build(); return path }
 
     override fun draw(c: Canvas) {
         val b = bounds
@@ -745,7 +733,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
         when (kind) {
             Kind.PLAY -> {
                 p.style = Paint.Style.FILL
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx - s * .24f, cy - s * .32f)
                     lineTo(cx + s * .34f, cy)
                     lineTo(cx - s * .24f, cy + s * .32f)
@@ -762,7 +750,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
                 p.style = Paint.Style.FILL
                 c.save()
                 if (kind == Kind.PREV) c.scale(-1f, 1f, cx, cy)
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx - s * .3f, cy - s * .28f)
                     lineTo(cx + s * .16f, cy)
                     lineTo(cx - s * .3f, cy + s * .28f)
@@ -801,17 +789,6 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
                 c.drawLine(cx, cy + s * .05f, cx, cy - s * .12f, p)
                 c.drawLine(cx - s * .1f, cy - s * .4f, cx + s * .1f, cy - s * .4f, p)
             }
-            Kind.LOCK -> {
-                // anse
-                p.style = Paint.Style.STROKE
-                p.strokeWidth = s * .11f
-                c.drawArc(cx - s * .2f, cy - s * .42f, cx + s * .2f, cy + s * .02f, 180f, 180f, false, p)
-                c.drawLine(cx - s * .2f, cy - s * .2f, cx - s * .2f, cy - s * .02f, p)
-                c.drawLine(cx + s * .2f, cy - s * .2f, cx + s * .2f, cy - s * .02f, p)
-                // corps
-                p.style = Paint.Style.FILL
-                c.drawRoundRect(cx - s * .32f, cy - s * .04f, cx + s * .32f, cy + s * .42f, s * .08f, s * .08f, p)
-            }
             Kind.SEND -> {
                 // flèche vers le haut (envoyer)
                 p.style = Paint.Style.STROKE
@@ -824,7 +801,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
                 // flèche de réponse : crochet vers la gauche
                 p.style = Paint.Style.STROKE
                 p.strokeWidth = s * .1f
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx + s * .32f, cy + s * .26f)
                     cubicTo(cx + s * .32f, cy - s * .08f, cx + s * .1f, cy - s * .12f, cx - s * .3f, cy - s * .12f)
                 }, p)
@@ -844,7 +821,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
             }
             Kind.BELL, Kind.BELL_OFF -> {
                 p.style = Paint.Style.FILL
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx - s * .3f, cy + s * .2f)
                     cubicTo(cx - s * .22f, cy + s * .08f, cx - s * .24f, cy - s * .04f, cx - s * .24f, cy - s * .1f)
                     cubicTo(cx - s * .24f, cy - s * .3f, cx - s * .12f, cy - s * .38f, cx, cy - s * .38f)
@@ -911,7 +888,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
             Kind.HEART, Kind.HEART_FILLED -> {
                 p.style = if (kind == Kind.HEART_FILLED) Paint.Style.FILL else Paint.Style.STROKE
                 p.strokeWidth = s * .09f
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx, cy + s * .32f)
                     cubicTo(cx - s * .5f, cy - s * .02f, cx - s * .3f, cy - s * .44f, cx, cy - s * .18f)
                     cubicTo(cx + s * .3f, cy - s * .44f, cx + s * .5f, cy - s * .02f, cx, cy + s * .32f)
@@ -921,7 +898,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
             Kind.SPEAKER -> {
                 // haut-parleur et deux ondes (sortie audio)
                 p.style = Paint.Style.FILL
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx - s * .36f, cy - s * .1f); lineTo(cx - s * .2f, cy - s * .1f); lineTo(cx, cy - s * .3f)
                     lineTo(cx, cy + s * .3f); lineTo(cx - s * .2f, cy + s * .1f); lineTo(cx - s * .36f, cy + s * .1f); close()
                 }, p)
@@ -933,7 +910,7 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
             Kind.ARROW -> {
                 // flèche de direction (tout droit)
                 p.style = Paint.Style.FILL
-                c.drawPath(Path().apply {
+                c.drawPath(shape {
                     moveTo(cx, cy - s * .4f)
                     lineTo(cx + s * .3f, cy - s * .06f)
                     lineTo(cx + s * .1f, cy - s * .06f)
@@ -960,7 +937,6 @@ class Glyph(private val kind: Kind, glyphColor: Int) : Drawable() {
 class AuthView(ctx: Context) : View(ctx) {
     enum class Phase { SCAN, LOAD, OK, FAIL }
 
-    private val d = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val check = Path()
     private val measure = android.graphics.PathMeasure()
@@ -1221,6 +1197,8 @@ class BatteryView(ctx: Context, private val info: ChargeInfo) : View(ctx) {
 class TorchView(ctx: Context, private val on: Boolean) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Tracé réutilisé (faisceau puis tête) : pas d'allocation à chaque image de l'animation. */
+    private val path = Path()
     private var beam = if (on) 0f else 1f
 
     init {
@@ -1243,7 +1221,8 @@ class TorchView(ctx: Context, private val on: Boolean) : View(ctx) {
             val b = beam.coerceAtLeast(0f)
             glow.shader = RadialGradient(cx, headY, s * .62f * b.coerceAtMost(1.1f),
                 intArrayOf(Color.argb((200 * b.coerceAtMost(1f)).toInt(), 255, 236, 170), Color.argb(0, 255, 214, 120)), null, Shader.TileMode.CLAMP)
-            c.drawPath(Path().apply {
+            path.reset()
+            c.drawPath(path.apply {
                 moveTo(cx - s * .12f, headY)
                 lineTo(cx - s * .38f * b, headY - s * .52f * b)
                 quadTo(cx, headY - s * .66f * b, cx + s * .38f * b, headY - s * .52f * b)
@@ -1255,7 +1234,8 @@ class TorchView(ctx: Context, private val on: Boolean) : View(ctx) {
         val col = if (on) Color.rgb(255, 214, 10) else Color.WHITE
         p.color = col
         p.style = Paint.Style.FILL
-        c.drawPath(Path().apply {           // tête évasée
+        path.reset()
+        c.drawPath(path.apply {           // tête évasée
             moveTo(cx - s * .17f, headY)
             lineTo(cx + s * .17f, headY)
             lineTo(cx + s * .1f, headY + s * .14f)

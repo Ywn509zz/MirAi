@@ -19,18 +19,34 @@ final class Socket {
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: timeout, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        let r = withUnsafePointer(to: &addr) {
+        // Connexion non bloquante avec délai maximal : macOS n'applique pas SO_SNDTIMEO à
+        // connect(), qui pourrait sinon attendre ~75 s une adresse injoignable.
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        var r = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        if r != 0 { close(fd); return nil }
+        if r != 0 && errno == EINPROGRESS {
+            var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            if poll(&p, 1, Int32(timeout * 1000)) == 1 {
+                var err: Int32 = 0
+                var len = socklen_t(MemoryLayout<Int32>.size)
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
+                r = err == 0 ? 0 : -1
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        if r != 0 { close(fd); fd = -1; return nil }
     }
 
-    deinit { shutdown() }
+    /// Le descripteur n'est fermé qu'ici : aucun autre fil ne peut alors s'en servir.
+    deinit { if fd >= 0 { close(fd) } }
 
+    /// Coupe la liaison (débloque les lectures et écritures en cours, sur n'importe quel fil).
     func shutdown() {
-        if fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR); close(fd); fd = -1 }
+        if fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR) }
     }
 
     /// Lit exactement n octets, nil si la connexion est fermée.

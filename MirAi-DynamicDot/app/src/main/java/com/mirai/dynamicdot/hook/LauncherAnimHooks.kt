@@ -4,16 +4,17 @@ import android.animation.Animator
 import android.animation.AnimatorSet
 import android.animation.ValueAnimator
 import android.content.Context
+import android.database.ContentObserver
 import android.os.SystemClock
 import com.mirai.dynamicdot.dot.log
 import com.mirai.dynamicdot.dot.dlog
+import com.mirai.dynamicdot.glass.Dbg
 import com.mirai.dynamicdot.glass.GlassSettings
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -31,17 +32,41 @@ object LauncherAnimHooks {
     private const val RECT_SPRING = "com.android.quickstep.util.RectFSpringAnim"
 
     @Volatile private var cfg = GlassSettings()
+    /** Réglages lus au moins une fois. */
+    @Volatile private var loaded = false
     @Volatile private var lastFetch = 0L
-    private var ctxRef: Context? = null
+    /** Contexte de l'application (et non l'activité du launcher, qu'un champ statique retenait). */
+    private var appCtx: Context? = null
+    private var observeTried = false
+    private var observing = false
 
-    /** Relit les réglages (hors du fil principal) ; la valeur en cache sert tout de suite. */
+    /**
+     * Réglages : la valeur en cache sert tout de suite ; ils sont lus une fois (hors du fil principal), puis relus
+     * quand l'app les enregistre (GlassSettings.save prévient par notifyChange, comme pour SystemUI).
+     * Avant, chaque animation espacée de plus de 4 s relançait une requête, qui redémarrait l'app MirAi si elle
+     * avait été tuée. Tant que la lecture échoue, ou si l'écoute est impossible, on garde l'ancien rythme
+     * (un essai au plus toutes les 4 s).
+     */
     private fun refresh(c: Context?) {
-        val ctx = c ?: ctxRef ?: return
-        ctxRef = ctx
+        val ctx = appCtx ?: c?.let { it.applicationContext ?: it }?.also { appCtx = it } ?: return
+        if (!observeTried) {
+            observeTried = true
+            observing = try {
+                ctx.contentResolver.registerContentObserver(GlassSettings.URI, false, object : ContentObserver(null) {
+                    override fun onChange(selfChange: Boolean) { fetch(ctx) }
+                })
+                true
+            } catch (_: Throwable) { false }
+        }
+        if (loaded && observing) return
         val now = SystemClock.uptimeMillis()
         if (now - lastFetch < 4000) return
         lastFetch = now
-        Thread { try { cfg = GlassSettings.query(ctx) } catch (_: Throwable) {} }.start()
+        fetch(ctx)
+    }
+
+    private fun fetch(ctx: Context) {
+        Thread { try { GlassSettings.queryOrNull(ctx)?.let { cfg = it; loaded = true } } catch (_: Throwable) {} }.start()
     }
 
     fun install(cl: ClassLoader) {
@@ -64,12 +89,13 @@ object LauncherAnimHooks {
             override fun afterHookedMethod(p: MethodHookParam) {
                 if (!cfg.appAnim) return
                 (p.result as? Animator)?.let { scaleDurations(it, 1f / speed() * BASE_OPEN) }
-                log("animations d'apps : ouverture réglée (${(1f / speed() * BASE_OPEN).toInt()} ms, vitesse ${cfg.appAnimSpeed} %)")
+                dlog("animations d'apps : ouverture réglée (${(1f / speed() * BASE_OPEN).toInt()} ms, vitesse ${cfg.appAnimSpeed} %)")
             }
         })
 
-        // Diagnostic : quelles méthodes d'animation le launcher appelle réellement quand on ouvre ou ferme une app
-        for (name in listOf("getActivityLaunchOptions", "composeIconLaunchAnimator", "composeRecentsLaunchAnimator",
+        // Diagnostic : quelles méthodes d'animation le launcher appelle réellement quand on ouvre ou ferme une app.
+        // Posé seulement si le journal de mise au point est actif au démarrage du launcher (setprop debug.mirai.log 1).
+        if (Dbg.on("debug.mirai.log")) for (name in listOf("getActivityLaunchOptions", "composeIconLaunchAnimator", "composeRecentsLaunchAnimator",
             "composeWidgetLaunchAnimator", "createWallpaperOpenRunner", "createWallpaperOpenAnimations",
             "getClosingWindowAnimators", "getFallbackClosingWindowAnimators", "getLauncherContentAnimator")) {
             try {
@@ -94,7 +120,7 @@ object LauncherAnimHooks {
                     XposedHelpers.setFloatField(c, "rectStiffness", k * 1.15f)
                     XposedHelpers.setFloatField(c, "dampingX", z)
                     XposedHelpers.setFloatField(c, "dampingY", z)
-                    log("animations d'apps : fermeture réglée (raideur ${k.toInt()}, amortissement ${"%.2f".format(z)})")
+                    dlog("animations d'apps : fermeture réglée (raideur ${k.toInt()}, amortissement ${"%.2f".format(z)})")
                 } catch (t: Throwable) { log("animations d'apps : ressort de fermeture inchangé ($t)") }
             }
         })
@@ -158,6 +184,6 @@ class HyperSpring(private val z: Double, private val w: Double) : android.view.a
     override fun getInterpolation(t: Float): Float {
         if (t <= 0f) return 0f
         if (t >= 1f) return 1f
-        return (raw(t.toDouble()) / end).pow(1.0).toFloat()
+        return (raw(t.toDouble()) / end).toFloat()
     }
 }

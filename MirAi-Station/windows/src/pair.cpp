@@ -24,6 +24,8 @@ static std::string Field(int id) {
 
 static void Status(const std::wstring& s) { SetDlgItemTextW(g_pair, IDC_STATUS, s.c_str()); }
 
+HWND PairWindow() { return g_pair; }
+
 // Associer, se connecter, puis passer le téléphone sur un port fixe (5555) pour qu'il se
 // reconnecte tout seul même si le port du débogage sans fil change.
 static void Pair(std::string addr, std::string code, std::string conn) {

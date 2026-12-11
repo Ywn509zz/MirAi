@@ -13,14 +13,20 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // Téléphones : arm64 seulement. Pour les VM de test (émulateurs Intel sans traduction ARM, ex. Android 13) :
+        // ./gradlew :app:assembleDebug -Pmirai.abis=arm64-v8a,x86_64
+        ndk { abiFilters += (findProperty("mirai.abis") as String?)?.split(",")?.map { it.trim() } ?: listOf("arm64-v8a") }
     }
     ndkVersion = "29.0.14206865"
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" }
     }
-    // bibliothèque native gardée non compressée dans l'APK : chargée telle quelle par le processus Bluetooth
-    packaging { jniLibs { useLegacyPackaging = false } }
+    packaging {
+        // bibliothèque native gardée non compressée dans l'APK : chargée telle quelle par le processus Bluetooth
+        jniLibs { useLegacyPackaging = false }
+        // métadonnées Kotlin lues seulement par kotlin-reflect, absent du projet
+        resources { excludes += "**/*.kotlin_builtins" }
+    }
 
     buildTypes {
         release {
@@ -32,7 +38,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+}
+
+// remplace kotlinOptions (déprécié en Kotlin 2.x) : même cible JVM 17
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
 dependencies {

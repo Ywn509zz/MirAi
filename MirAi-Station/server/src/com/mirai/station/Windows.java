@@ -1,7 +1,6 @@
 package com.mirai.station;
 
 import android.graphics.Rect;
-import android.os.IBinder;
 
 import android.content.ComponentName;
 
@@ -24,23 +23,29 @@ final class Windows implements Runnable {
 
     private final int displayId;
     private String published = null;
+    /** Fenêtres déjà replacées : touché seulement par le fil du gardien. */
     private final Set<Integer> placed = new HashSet<>();
     private volatile int width, height, dpi;
+    /** Nouvelle taille d'écran : `placed` sera vidé au prochain tour (par le fil du gardien). */
+    private volatile boolean resized;
     private Object atm;
     private Method getTasks, resize;
+    private int errors;
+
+    // Accès réflexifs gardés d'un tour à l'autre (cherchés au premier usage, comme avant).
+    private Class<?> taskClass;
+    private Field taskIdF, baseF, confF, boundsF, windowConfF;
+    private Method modeM;
 
     Windows(int displayId) { this.displayId = displayId; }
 
-    void setSize(int w, int h, int d) { width = w; height = h; dpi = d; placed.clear(); }
+    void setSize(int w, int h, int d) { width = w; height = h; dpi = d; resized = true; }
 
     private int dp(int v) { return v * dpi / 160; }
 
     @Override public void run() {
         try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            IBinder b = (IBinder) sm.getMethod("getService", String.class).invoke(null, "activity_task");
-            Class<?> stub = Class.forName("android.app.IActivityTaskManager$Stub");
-            atm = stub.getMethod("asInterface", IBinder.class).invoke(null, b);
+            atm = Sys.service("activity_task", "android.app.IActivityTaskManager$Stub");
             getTasks = atm.getClass().getMethod("getAllRootTaskInfosOnDisplay", int.class);
             resize = atm.getClass().getMethod("resizeTask", int.class, Rect.class, int.class);
         } catch (Exception e) {
@@ -54,32 +59,44 @@ final class Windows implements Runnable {
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
-                Server.log("gardien : " + e);
+                // Une erreur qui se répète n'est pas réécrite 2,5 fois par seconde.
+                if (errors++ < 5) Server.log("gardien : " + e);
             }
         }
     }
 
     private void check() throws Exception {
+        if (resized) { resized = false; placed.clear(); }
         if (width == 0) return;
         Rect area = new Rect(dp(8), dp(38), width - dp(8), height - dp(84));
         List<?> tasks = (List<?>) getTasks.invoke(atm, displayId);
         Set<Integer> alive = new HashSet<>();
         StringBuilder open = new StringBuilder();
         for (Object t : tasks) {
-            int id = field(t, "taskId");
+            if (t.getClass() != taskClass) {
+                taskClass = t.getClass();
+                taskIdF = baseF = confF = boundsF = null;
+            }
+            if (taskIdF == null) taskIdF = taskClass.getField("taskId");
+            int id = taskIdF.getInt(t);
             alive.add(id);
-            ComponentName base = (ComponentName) t.getClass().getField("baseActivity").get(t);
+            if (baseF == null) baseF = taskClass.getField("baseActivity");
+            ComponentName base = (ComponentName) baseF.get(t);
             if (base != null && !base.getPackageName().equals("com.mirai.dynamicdot")
                     && open.indexOf(base.getPackageName() + ",") < 0) {
                 open.append(base.getPackageName()).append(',');
             }
             if (placed.contains(id)) continue;
-            Object conf = t.getClass().getField("configuration").get(t);
-            Object wc = conf.getClass().getField("windowConfiguration").get(conf);
-            int mode = (Integer) wc.getClass().getMethod("getWindowingMode").invoke(wc);
+            if (confF == null) confF = taskClass.getField("configuration");
+            Object conf = confF.get(t);
+            if (windowConfF == null) windowConfF = conf.getClass().getField("windowConfiguration");
+            Object wc = windowConfF.get(conf);
+            if (modeM == null) modeM = wc.getClass().getMethod("getWindowingMode");
+            int mode = (Integer) modeM.invoke(wc);
             if (mode != FREEFORM) continue;
             placed.add(id);
-            Rect r = new Rect((Rect) t.getClass().getField("bounds").get(t));
+            if (boundsF == null) boundsF = taskClass.getField("bounds");
+            Rect r = new Rect((Rect) boundsF.get(t));
             Rect fit = fit(r, area);
             if (!fit.equals(r)) {
                 resize.invoke(atm, id, fit, 0);
@@ -98,7 +115,7 @@ final class Windows implements Runnable {
             String[] cmd = list.isEmpty()
                     ? new String[] { "settings", "delete", "global", KEY }
                     : new String[] { "settings", "put", "global", KEY, list };
-            Runtime.getRuntime().exec(cmd).waitFor();
+            Sys.exec(cmd);
         } catch (Exception e) {
             Server.log("liste des fenêtres : " + e);
         }
@@ -112,10 +129,5 @@ final class Windows implements Runnable {
         int x = Math.max(area.left, Math.min(r.left, area.right - w));
         int y = Math.max(area.top, Math.min(r.top, area.bottom - h));
         return new Rect(x, y, x + w, y + h);
-    }
-
-    private static int field(Object o, String name) throws Exception {
-        Field f = o.getClass().getField(name);
-        return f.getInt(o);
     }
 }

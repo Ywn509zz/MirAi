@@ -2,7 +2,6 @@ package com.mirai.station;
 
 import android.content.ClipData;
 import android.content.IOnPrimaryClipChangedListener;
-import android.os.IBinder;
 
 import java.lang.reflect.Method;
 
@@ -17,10 +16,7 @@ final class Clipboard {
     private String lastSet;
 
     Clipboard() throws Exception {
-        Class<?> sm = Class.forName("android.os.ServiceManager");
-        IBinder b = (IBinder) sm.getMethod("getService", String.class).invoke(null, "clipboard");
-        service = Class.forName("android.content.IClipboard$Stub")
-                .getMethod("asInterface", IBinder.class).invoke(null, b);
+        service = Sys.service("clipboard", "android.content.IClipboard$Stub");
     }
 
     /** Les signatures changent selon la version : on remplit par type (paquet, tag, user, appareil). */

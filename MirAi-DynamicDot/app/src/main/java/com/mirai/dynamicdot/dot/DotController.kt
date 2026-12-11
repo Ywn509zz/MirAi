@@ -128,11 +128,6 @@ class Geometry(ctx: Context, wm: WindowManager) {
     /** Au repos, comme sur iOS : une petite pilule toujours visible (autour de la caméra s'il y en a une). */
     val idleH get() = compactH
     val idleW get() = max(dp(96f), (cutout?.width() ?: 0) + dp(56f))
-    /**
-     * Hauteur qui couvre l'anneau noir que One UI dessine autour de la caméra avant (≈ trou + 13 dp de chaque côté).
-     * La pilule part alors du bord de l'écran (haut = 0) pour rester centrée sur la caméra.
-     */
-    val ringH get() = cutout?.let { max(it.centerY() * 2, it.centerY() + it.width() / 2 + dp(13f)) } ?: compactH
 
     /** Actif : la pilule épouse la caméra, bord à bord (juste un liseré autour du trou). */
     /** Même épaisseur sur tous les téléphones (≈ celle de l'A52), sauf si la caméra est plus grosse. */
@@ -172,7 +167,6 @@ class DotController(val app: Application) {
     private lateinit var host: android.widget.FrameLayout
     private lateinit var lp: WindowManager.LayoutParams
     private lateinit var display: Display
-    private var listener: DotListener? = null
 
     // État vivant
     private var media: MediaInfo? = null
@@ -220,10 +214,46 @@ class DotController(val app: Application) {
         // caméra avant utilisée : One UI noircit le tour de la caméra, le Dot reste par-dessus (avec le point vert)
         // l'accueil One UI cache la barre d'état en paysage : ce n'est pas du plein écran, le Dot reste
         val hide = fullscreen && !locked && !frontCam && foreground != homePkg && mode != Mode.AUTH && mode != Mode.ALERT && mode != Mode.CHARGE && mode != Mode.TORCH && mode != Mode.FLASH && mode != Mode.ALARM && mode != Mode.EXP_CALL_IN && mode != Mode.COMPACT_CALL && mode != Mode.EXP_CALL
-        pill.animate().cancel()
-        pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
-        lp.flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        if (host.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
+        // Appelé à chaque rendu en plein écran : on ne relance le fondu et la mise à jour de la fenêtre que si quelque chose change
+        if (hide != shownHide) {
+            shownHide = hide
+            pill.animate().cancel()
+            pill.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 150 else 260).start()
+        }
+        fsHidden = hide
+        updateLive()
+        val flags = if (hide) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (flags != lp.flags) {
+            lp.flags = flags
+            if (host.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
+        }
+    }
+
+    /** Dernier état demandé au fondu du plein écran (null : jamais appliqué). */
+    private var shownHide: Boolean? = null
+    /** Pilule masquée par le plein écran (transparente) : rien de ce qu'elle anime n'est visible. */
+    private var fsHidden = false
+    /** Le contenu du Dot peut être vu : écran allumé et pilule non masquée par le plein écran. */
+    private val liveVisible get() = screenOn && !fsHidden
+    private var liveShown = true
+
+    /**
+     * Égaliseur (et sa capture du son) et échantillonnage du contour : coupés tant que rien n'est visible
+     * (écran éteint, plein écran), repris dès que le Dot réapparaît. Rien ne change à l'écran.
+     */
+    private fun updateLive() {
+        if (!::pill.isInitialized) return
+        val v = liveVisible
+        if (v == liveShown) return
+        liveShown = v
+        if (v) {
+            applyLive()
+            updateRimSampler()
+        } else {
+            eqViews.forEach { if (it.playing) it.playing = false }
+            secEq?.let { if (it.playing) it.playing = false }
+            rimSampler.stop()
+        }
     }
 
     // Fenêtre de taille fixe : la redimensionner pendant une animation décalait la pilule
@@ -231,19 +261,21 @@ class DotController(val app: Application) {
     private var regionOk = false
     private var touchRegionOk = false
     private val shape = Rect()
-    private var lastTouch = Rect(-1, -1, -1, -1)
+    private val lastTouch = Rect(-1, -1, -1, -1)
 
     // Ce qui est affiché
     private var mode = Mode.IDLE
     private var signature = ""
     private var playBtn: ImageView? = null
     private val eqViews = ArrayList<EqView>()
-    private var previewText: TextView? = null
 
     // Verre liquide
     private var glass = GlassSettings()
     private var screenOn = true
-    private val grabber = BackdropGrabber(onFrame = { bmp, rect -> pill.setBackdrop(bmp, rect) })
+    /** Capture du fond pour le verre du Dot : créée seulement si DOT_GLASS l'utilise (son fil ne démarre pas sinon). */
+    private val grabber by lazy { BackdropGrabber(onFrame = { bmp, rect -> backdropSet = true; pill.setBackdrop(bmp, rect) }) }
+    /** Un fond capturé a été posé sur la pilule (à retirer quand la capture s'arrête). */
+    private var backdropSet = false
     private val io = Handler(android.os.HandlerThread("MiraiDotSettings").apply { start() }.looper)
 
     private fun dp(v: Number) = geo.dp(v.toFloat())
@@ -251,7 +283,6 @@ class DotController(val app: Application) {
     // ---------------------------------------------------------------- démarrage
 
     fun start() {
-        instance = this
         display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val windowCtx = app.createDisplayContext(display).createWindowContext(WINDOW_TYPE, null)
         ctx = ContextThemeWrapper(windowCtx, android.R.style.Theme_DeviceDefault)
@@ -317,7 +348,6 @@ class DotController(val app: Application) {
         panels = com.mirai.dynamicdot.panels.PanelManager(ctx, wm, WINDOW_TYPE, sbh + dp(16))
         registerListener()
         watchTasks()
-        watchClosing()
         watchFrontCamera()
         watchGlassSettings()
         watchScreen()
@@ -327,6 +357,9 @@ class DotController(val app: Application) {
         watchHeadphones()
         main.postDelayed({ if (screenOn) caseScan(true) }, 3000)
         watchControl()
+        // Publié en dernier : si le démarrage échoue en route, les accroches (plein écran, app au premier plan,
+        // alertes du système) ne trouvent pas un Dot à moitié construit, qui ferait planter SystemUI.
+        instance = this
     }
 
     // ---------------------------------------------------------------- déverrouillage
@@ -335,13 +368,18 @@ class DotController(val app: Application) {
 
     private fun setAuth(p: AuthView.Phase?, thenMs: Long = 0, next: (() -> Unit)? = null) {
         auth = p
-        main.removeCallbacks(authEnd)
-        authSteps.forEach { main.removeCallbacks(it) }
-        authSteps.clear()
+        cancelAuthSteps()
         if (next != null) Runnable { next() }.also { authSteps += it; main.postDelayed(it, scaled(thenMs)) }
         render()
     }
     private val authSteps = ArrayList<Runnable>()
+
+    /** Annule la suite programmée de l'animation de déverrouillage. */
+    private fun cancelAuthSteps() {
+        main.removeCallbacks(authEnd)
+        authSteps.forEach { main.removeCallbacks(it) }
+        authSteps.clear()
+    }
 
     /** Visage scanné tant que l'écran verrouillé est affiché (6 s au plus). */
     /** Appelé quand le système lance la reconnaissance faciale (accroche sur FaceManager / Samsung). */
@@ -430,15 +468,21 @@ class DotController(val app: Application) {
             // code ou empreinte : pas de coche du visage. Le Dot revient au cadenas puis il s'ouvre.
             val wasScanning = auth != null
             auth = null
-            main.removeCallbacks(authEnd); authSteps.forEach { main.removeCallbacks(it) }; authSteps.clear()
+            cancelAuthSteps()
             if (wasScanning) render()
+            // écran éteint (donc reverrouillé) pendant l'ouverture du cadenas : ce « déverrouillé » tardif est périmé
+            val offs = screenOffs
+            val unlock = Runnable { if (screenOffs == offs) setLocked(false) }
             main.postDelayed({
                 val lv = lockView
-                if (lv != null && lv.isAttachedToWindow && mode == Mode.IDLE) lv.open { main.postDelayed({ setLocked(false) }, 150) }
-                else setLocked(false)
+                if (lv != null && lv.isAttachedToWindow && mode == Mode.IDLE) lv.open { main.postDelayed(unlock, 150) }
+                else unlock.run()
             }, if (wasScanning) 520L else 0L)
         }
     }
+
+    /** Nombre d'extinctions de l'écran : sert à reconnaître une action différée devenue périmée. */
+    private var screenOffs = 0
 
     private var aodView: LockView? = null
 
@@ -464,6 +508,9 @@ class DotController(val app: Application) {
     private fun setLocked(l: Boolean) {
         if (l == locked) return
         locked = l
+        // Répondre demande un téléphone déverrouillé : on referme le champ (la fenêtre redevient non focalisable,
+        // elle ne doit pas prendre le clavier au-dessus de l'écran verrouillé)
+        if (l) endReply()
         render()
         if (fullscreen || !l) updateFullscreen()
     }
@@ -489,49 +536,65 @@ class DotController(val app: Application) {
     private fun watchControl() {
         app.registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, i: android.content.Intent) {
-                when (i.getStringExtra("what")) {
-                    "unlock" -> authDemo()
-                    "charge" -> showCharge(when (i.getStringExtra("kind")) {
-                        "unplugged" -> ChargeInfo.Kind.UNPLUGGED
-                        "low" -> ChargeInfo.Kind.LOW
-                        else -> ChargeInfo.Kind.PLUGGED
-                    }, i.getIntExtra("level", lastLevel.takeIf { it >= 0 } ?: 50))
-                    "airpods" -> if (podsUp) { podsOpen = true; bumpPods(); render() } else log("AirPods : canal de contrôle non connecté")
-                    "airpods_mode" -> { val m = i.getIntExtra("mode", 2); withPods { it.setMode(m) }; lastPodsMode = m; main.postDelayed({ pushPodsState(); if (mode == Mode.EXP_PODS) render() }, 300) }
-                    "airpods_spatial" -> { setSpatial(i.getBooleanExtra("on", true)); pushPodsState(); if (mode == Mode.EXP_PODS) render() }
-                    "airpods_state" -> pushPodsState()
-                    "airpods_case" -> showCase(CaseInfo(80, 75, 60, false, false, true, connected = podsUp))
-                    "ble_probe" -> bleProbe()
-                    "airpods_beacon" -> i.getByteArrayExtra("d")?.let { onBeacon(it, i.getIntExtra("rssi", -100)) }
-                    "airpods_low" -> showFlash(FlashInfo(FlashInfo.Kind.PODS_LOW, "Batterie faible", i.getIntExtra("level", 20)), 3200)
-                    "headphones" -> showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, i.getStringExtra("name") ?: "Écouteurs", i.getIntExtra("level", -1)), 2600)
-                    "nav" -> {
-                        nav = if (i.getBooleanExtra("on", true)) NavInfo("test-nav", i.getStringExtra("dist") ?: "200 m", i.getStringExtra("text") ?: "Tourner à droite", null, null) else null
-                        render()
-                    }
-                    "rec" -> {
-                        rec = if (i.getBooleanExtra("on", true)) RecInfo("test-rec", System.currentTimeMillis(), null, null) else null
-                        render()
-                    }
-                    "soma_reply" -> onSomaReply(
-                        i.getStringExtra("text").orEmpty(), i.getBooleanExtra("done", false),
-                        i.getParcelableExtra("open", PendingIntent::class.java), i.getBooleanExtra("clear", false),
-                    )
-                    "dump_ui" -> com.mirai.dynamicdot.glass.SystemGlassHooks.dumpAll()
-                    "open_notifications" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS)
-                    "open_controls" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.CONTROLS)
-                    "close_panel" -> panels.close()
-                    "soma" -> {
-                        main.removeCallbacks(somaOff)
-                        if (i.getBooleanExtra("on", true)) {
-                            soma.show()
-                            val s = i.getIntExtra("seconds", 0)
-                            if (s > 0) main.postDelayed(somaOff, scaled(s * 1000L))
-                        } else soma.hide()
-                    }
-                }
+                // Une commande qui échoue (fenêtre refusée…) ne doit pas faire tomber SystemUI
+                val what = i.getStringExtra("what")
+                try { command(what, i) } catch (t: Throwable) { log("commande « $what » impossible : $t") }
             }
         }, android.content.IntentFilter(ACTION_CONTROL), PERMISSION_CONTROL, null, Context.RECEIVER_EXPORTED)
+        // Le launcher signale l'accueil (hook/HomeSignal) : Android 13/14 ne le disent pas à SystemUI.
+        // Sans permission (le launcher ne l'a pas) ; un envoi d'ailleurs ne peut que remettre le Dot « à l'accueil ».
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                try { onForegroundApp(homePkg) } catch (t: Throwable) { log("accueil : $t") }
+            }
+        }, android.content.IntentFilter(ACTION_HOME), Context.RECEIVER_EXPORTED)
+    }
+
+    private fun command(what: String?, i: android.content.Intent) {
+        when (what) {
+            "unlock" -> authDemo()
+            "charge" -> showCharge(when (i.getStringExtra("kind")) {
+                "unplugged" -> ChargeInfo.Kind.UNPLUGGED
+                "low" -> ChargeInfo.Kind.LOW
+                else -> ChargeInfo.Kind.PLUGGED
+            }, i.getIntExtra("level", lastLevel.takeIf { it >= 0 } ?: 50))
+            "airpods" -> if (podsUp) { podsOpen = true; bumpPods(); render() } else log("AirPods : canal de contrôle non connecté")
+            "airpods_mode" -> podsSetMode(i.getIntExtra("mode", 2))
+            "airpods_spatial" -> podsSetSpatial(i.getBooleanExtra("on", true))
+            "airpods_state" -> pushPodsState(force = true)
+            "airpods_case" -> showCase(CaseInfo(80, 75, 60, false, false, true, connected = podsUp))
+            "ble_probe" -> bleProbe()
+            "airpods_beacon" -> i.getByteArrayExtra("d")?.let { onBeacon(it, i.getIntExtra("rssi", -100)) }
+            "airpods_low" -> showFlash(FlashInfo(FlashInfo.Kind.PODS_LOW, "Batterie faible", i.getIntExtra("level", 20)), 3200)
+            "headphones" -> showFlash(FlashInfo(FlashInfo.Kind.HEADPHONES, i.getStringExtra("name") ?: "Écouteurs", i.getIntExtra("level", -1)), 2600)
+            "nav" -> {
+                nav = if (i.getBooleanExtra("on", true)) NavInfo("test-nav", i.getStringExtra("dist") ?: "200 m", i.getStringExtra("text") ?: "Tourner à droite", null, null) else null
+                render()
+            }
+            "rec" -> {
+                rec = if (i.getBooleanExtra("on", true)) RecInfo("test-rec", System.currentTimeMillis(), null, null) else null
+                render()
+            }
+            "soma_reply" -> onSomaReply(
+                i.getStringExtra("text").orEmpty(), i.getBooleanExtra("done", false),
+                i.getParcelableExtra("open", PendingIntent::class.java), i.getBooleanExtra("clear", false),
+            )
+            "dump_ui" -> com.mirai.dynamicdot.glass.SystemGlassHooks.dumpAll()
+            // diagnostic : ce que le Dot sait à cet instant (tests en VM)
+            "dump_dot" -> log("état : mode=$mode premier plan=$foreground accueil=$homePkg verrouillé=$locked écran=$screenOn plein écran=$fullscreen " +
+                "activités=${rawActivities()} visibles=${activities()} écartées=$dismissed apps=$actPkg musique=${media?.title}/${media?.playing} minuteur=${timer != null}")
+            "open_notifications" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.NOTIFICATIONS)
+            "open_controls" -> panels.open(com.mirai.dynamicdot.panels.PanelManager.Kind.CONTROLS)
+            "close_panel" -> panels.close()
+            "soma" -> {
+                main.removeCallbacks(somaOff)
+                if (i.getBooleanExtra("on", true)) {
+                    soma.show()
+                    val s = i.getIntExtra("seconds", 0)
+                    if (s > 0) main.postDelayed(somaOff, scaled(s * 1000L))
+                } else soma.hide()
+            }
+        }
     }
 
     private val somaOff = Runnable { soma.hide() }
@@ -571,15 +634,6 @@ class DotController(val app: Application) {
         }
     }
 
-    private fun showGlassPreview(s: GlassSettings) {
-        val text = if (!s.enabled) "Désactivé" else "Transparence ${s.transparency} %, flou ${s.blur}"
-        val icon = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.ELECTRIC, Palette.LILAC))
-        alert = AlertInfo(PREVIEW_KEY, icon, true, "Verre liquide", text, null)
-        main.removeCallbacks(alertEnd)
-        main.postDelayed(alertEnd, scaled(3000))
-        render()
-    }
-
     private fun watchScreen() {
         val filter = android.content.IntentFilter().apply {
             addAction(android.content.Intent.ACTION_SCREEN_OFF)
@@ -592,28 +646,48 @@ class DotController(val app: Application) {
         try { km.addKeyguardLockedStateListener(app.mainExecutor) { l -> if (l) setLocked(true) } } catch (t: Throwable) { log("verrouillage non suivi en direct : $t") }
         app.registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, i: android.content.Intent) {
-                when (i.action) {
-                    android.content.Intent.ACTION_SCREEN_ON -> {
-                        screenOn = true
-                        screenOnAt = SystemClock.uptimeMillis()
-                        if (facePending) { main.removeCallbacks(pendingFace); main.postDelayed(pendingFace, 250) }
-                        aodLock(false)
-                        setLocked(km.isKeyguardLocked)
-                        caseScan(true)
-                        // L'animation de visage ne joue que quand le système cherche vraiment un visage (onFaceAuth)
-                    }
-                    android.content.Intent.ACTION_SCREEN_OFF -> {
-                        screenOn = false; rimSampler.stop(); setAuth(null); soma.hide(); panels.close(immediate = true); caseScan(false)
-                        lockOpened = false; faceShownAt = 0
-                        main.removeCallbacks(pendingFace); facePending = false
-                        main.postDelayed({ aodLock(true) }, 900)
-                        main.postDelayed({ setLocked(km.isKeyguardLocked) }, 700)
-                    }
-                    android.content.Intent.ACTION_USER_PRESENT -> onUnlocked()
-                }
-                updateCapture()
+                try { onScreenEvent(i.action, km) } catch (t: Throwable) { log("événement d'écran ${i.action} : $t") }
             }
         }, filter, Context.RECEIVER_EXPORTED)
+    }
+
+    /** Cadenas posé dans l'AOD peu après l'extinction (annulé si l'écran se rallume avant). */
+    private val aodShow = Runnable { aodLock(true) }
+
+    /** Une étape d'un événement : son erreur est notée, sans arrêter les autres. */
+    private inline fun step(what: String, f: () -> Unit) { try { f() } catch (t: Throwable) { log("écran : $what impossible ($t)") } }
+
+    private fun onScreenEvent(action: String?, km: android.app.KeyguardManager) {
+        when (action) {
+            android.content.Intent.ACTION_SCREEN_ON -> {
+                // l'état d'abord, puis chaque étape protégée à part : une étape qui échoue n'empêche pas les suivantes
+                screenOn = true
+                screenOnAt = SystemClock.uptimeMillis()
+                main.removeCallbacks(aodShow)
+                if (facePending) { main.removeCallbacks(pendingFace); main.postDelayed(pendingFace, 250) }
+                step("cadenas veille") { aodLock(false) }
+                step("verrouillage") { setLocked(km.isKeyguardLocked) }
+                step("balise boîtier") { caseScan(true) }
+                step("égaliseur") { updateLive() }
+                // L'animation de visage ne joue que quand le système cherche vraiment un visage (onFaceAuth)
+            }
+            android.content.Intent.ACTION_SCREEN_OFF -> {
+                screenOn = false; screenOffs++
+                lockOpened = false; faceShownAt = 0
+                main.removeCallbacks(pendingFace); facePending = false
+                main.removeCallbacks(aodShow)
+                main.postDelayed(aodShow, 900)
+                main.postDelayed({ setLocked(km.isKeyguardLocked) }, 700)
+                step("contour") { rimSampler.stop() }
+                step("visage") { setAuth(null) }
+                step("Sōma") { soma.hide() }
+                step("panneaux") { panels.close(immediate = true) }
+                step("balise boîtier") { caseScan(false) }
+                step("égaliseur") { updateLive() }
+            }
+            android.content.Intent.ACTION_USER_PRESENT -> onUnlocked()
+        }
+        step("capture") { updateCapture() }
     }
 
     // ---------------------------------------------------------------- batterie
@@ -657,23 +731,30 @@ class DotController(val app: Application) {
     /** Capture le fond seulement quand le verre est réellement visible. */
     // Contour : seulement quand le fond derrière le Dot est presque noir (sinon le noir du Dot se suffit)
     @Volatile private var darkBehind = false
+    /** Pixels de la dernière capture du contour (fil io seulement), réutilisés d'une capture à l'autre. */
+    private var rimPx = IntArray(0)
     private val rimSampler = BackdropGrabber(scale = 0.08f, frameMs = 1500L, onFrame = { bmp, _ ->
         io.post {
             val dark = try {
-                val sw = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                var sum = 0.0; var n = 0
-                val px = IntArray(sw.width * sw.height); sw.getPixels(px, 0, sw.width, 0, 0, sw.width, sh(sw))
-                for (c in px) { sum += 0.2126 * (c shr 16 and 255) + 0.7152 * (c shr 8 and 255) + 0.0722 * (c and 255); n++ }
+                val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                val n = sw.width * sw.height
+                if (rimPx.size != n) rimPx = IntArray(n)
+                sw.getPixels(rimPx, 0, sw.width, 0, 0, sw.width, sw.height)
+                sw.recycle()
+                var sum = 0.0
+                for (c in rimPx) sum += 0.2126 * (c shr 16 and 255) + 0.7152 * (c shr 8 and 255) + 0.0722 * (c and 255)
                 n > 0 && sum / n < 34.0
-            } catch (t: Throwable) { false }
+            } catch (t: Throwable) { false } finally {
+                // la capture n'est passée qu'ici : on rend son tampon graphique tout de suite plutôt qu'au ramasse-miettes
+                bmp.recycle()
+            }
             main.post { if (dark != darkBehind) { darkBehind = dark; pill.setRim(rimFor(mode)) } }
         }
     })
-    private fun sh(b: android.graphics.Bitmap) = b.height
 
     private fun updateRimSampler() {
         if (!::pill.isInitialized) return
-        if (mode == Mode.IDLE || !screenOn || geo.side != 0 || !pill.isAttachedToWindow) { rimSampler.stop(); return }
+        if (mode == Mode.IDLE || !liveVisible || geo.side != 0 || !pill.isAttachedToWindow) { rimSampler.stop(); return }
         val m = dp(14)
         val half = (pill.pw / 2f).toInt() + m
         val r = Rect(geo.centerX - half, 0, geo.centerX + half, geo.top + pill.ph.toInt() + m)
@@ -686,8 +767,8 @@ class DotController(val app: Application) {
         val needed = DOT_GLASS && glass.enabled && screenOn && pill.visibility == View.VISIBLE &&
             (mode != Mode.IDLE || glass.glassWhenIdle)
         if (!needed || !pill.isAttachedToWindow) {
-            grabber.stop()
-            pill.setBackdrop(null, null)
+            if (DOT_GLASS) grabber.stop()
+            if (backdropSet) { backdropSet = false; pill.setBackdrop(null, null) }
             return
         }
         // Fenêtre (centrée en haut) + marge pour que le flou ait du contenu sur les bords
@@ -700,7 +781,6 @@ class DotController(val app: Application) {
 
     // ---------------------------------------------------------------- zone tactile
 
-    private var insetsListener: Any? = null
     private var insetsLogged = false
 
     /**
@@ -710,18 +790,28 @@ class DotController(val app: Application) {
     private fun installTouchRegion() {
         try {
             val iface = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
-            val listener = java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, m, args ->
-                if (m.name == "onComputeInternalInsets") {
-                    if (!insetsLogged) { insetsLogged = true; log("Dot : zone tactile demandée par Android (${effectiveTouch()})") }
-                    val info = args[0]
-                    XposedHelpers.callMethod(info, "setTouchableInsets", 3) // TOUCHABLE_INSETS_REGION
-                    val reg = XposedHelpers.getObjectField(info, "touchableRegion") as android.graphics.Region
-                    reg.set(effectiveTouch())
+            // Appelé à chaque traversée de la fenêtre (à chaque image quand l'égaliseur tourne) : méthode et champ
+            // résolus une seule fois ici, pas à chaque appel
+            val infoCls = Class.forName("android.view.ViewTreeObserver\$InternalInsetsInfo")
+            val setInsets = XposedHelpers.findMethodExact(infoCls, "setTouchableInsets", Int::class.javaPrimitiveType)
+            val regionField = XposedHelpers.findField(infoCls, "touchableRegion")
+            val listener = java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { proxy, m, args ->
+                when (m.name) {
+                    "onComputeInternalInsets" -> {
+                        if (!insetsLogged) { insetsLogged = true; log("Dot : zone tactile demandée par Android (${effectiveTouch()})") }
+                        val info = args[0]
+                        setInsets.invoke(info, 3) // TOUCHABLE_INSETS_REGION
+                        (regionField.get(info) as android.graphics.Region).set(effectiveTouch())
+                        null
+                    }
+                    // méthodes d'Object : un null ici (type primitif attendu) lèverait une exception dans la traversée
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.getOrNull(0)
+                    "toString" -> "MirAiDotTouchRegion"
+                    else -> null
                 }
-                null
             }
             XposedHelpers.callMethod(host.viewTreeObserver, "addOnComputeInternalInsetsListener", listener)
-            insetsListener = listener
             touchRegionOk = true
             if (FIXED_WINDOW) { regionOk = true; relayoutFixedWindow() }
             log("Dot : zone tactile limitée à la pilule")
@@ -732,19 +822,25 @@ class DotController(val app: Application) {
     }
 
     /** Zone qui reçoit les touches : la pilule, sauf au repos (le point ne sert que s'il a une activité écartée). */
+    // fil principal seulement ; réutilisés à chaque calcul de la zone tactile
+    private val touchF = RectF()
+    private val touchR = Rect()
+
+    /** Le Rect rendu est réutilisé au calcul suivant : le copier pour le garder. */
     private fun effectiveTouch(): Rect {
         // La pilule peut être tournée (caméra sur le côté) : on ramène sa forme dans les coordonnées de la fenêtre
-        val f = RectF(shape)
-        pill.matrix.mapRect(f)
-        f.offset(pill.left.toFloat(), pill.top.toFloat())
-        return Rect(f.left.toInt(), f.top.toInt(), ceil(f.right).toInt(), ceil(f.bottom).toInt())
+        touchF.set(shape)
+        pill.matrix.mapRect(touchF)
+        touchF.offset(pill.left.toFloat(), pill.top.toFloat())
+        touchR.set(touchF.left.toInt(), touchF.top.toInt(), ceil(touchF.right).toInt(), ceil(touchF.bottom).toInt())
+        return touchR
     }
 
     private fun pushTouchRegion() {
         if (!touchRegionOk) return
         val e = effectiveTouch()
         if (e == lastTouch) return
-        lastTouch = Rect(e)
+        lastTouch.set(e)
         pill.requestLayout() // force Android à relire la zone tactile
     }
 
@@ -798,7 +894,6 @@ class DotController(val app: Application) {
                 l, "registerAsSystemService",
                 app, ComponentName(app.packageName, DotListener::class.java.name), user
             )
-            listener = l
             log("écoute des notifications active (utilisateur $user)")
         } catch (t: Throwable) {
             log("écoute des notifications impossible (essai $attempt) : $t")
@@ -812,8 +907,10 @@ class DotController(val app: Application) {
         try {
             val ranking = l.currentRanking
             com.mirai.dynamicdot.panels.NotificationHub.listener = l
-            com.mirai.dynamicdot.panels.NotificationHub.reset(l.activeNotifications?.toList().orEmpty())
-            l.activeNotifications?.forEach { handle(it, ranking, initial = true) }
+            // une seule lecture : la liste complète (extras, images) traverse le binder à chaque appel
+            val active = l.activeNotifications?.toList().orEmpty()
+            com.mirai.dynamicdot.panels.NotificationHub.reset(active)
+            active.forEach { handle(it, ranking, initial = true) }
         } catch (t: Throwable) {
             log("lecture initiale impossible : $t")
         }
@@ -849,8 +946,7 @@ class DotController(val app: Application) {
         val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))
             ?.toString().orEmpty()
         val token = ex.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
-        val template = ex.getString(Notification.EXTRA_TEMPLATE).orEmpty()
-        val isCall = n.category == Notification.CATEGORY_CALL || template.endsWith("\$CallStyle")
+        val isCall = DotPolicy.isCall(n)
         val ongoing = n.flags and Notification.FLAG_ONGOING_EVENT != 0
 
         when {
@@ -865,9 +961,15 @@ class DotController(val app: Application) {
         }
     }
 
+    /**
+     * Dernières métadonnées connues du contrôleur. Les redemander (c.metadata) recopie toute la pochette
+     * à travers le binder et donne un nouveau Bitmap, que le rendu doit ensuite comparer pixel à pixel.
+     */
+    private var lastMd: MediaMetadata? = null
+
     private val mediaCallback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = refreshMedia(null)
-        override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMedia(null)
+        override fun onMetadataChanged(metadata: MediaMetadata?) { lastMd = metadata; refreshMedia(null, fresh = false) }
+        override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMedia(null, fresh = false)
         override fun onSessionDestroyed() { clearMedia(); render() }
     }
 
@@ -882,9 +984,10 @@ class DotController(val app: Application) {
         refreshMedia(sbn.notification, renderNow = false)
     }
 
-    private fun refreshMedia(n: Notification?, renderNow: Boolean = true) {
+    /** [fresh] : relire les métadonnées auprès du contrôleur (notification reçue) ; sinon, les dernières reçues. */
+    private fun refreshMedia(n: Notification?, renderNow: Boolean = true, fresh: Boolean = true) {
         val c = mediaController ?: return
-        val md = c.metadata
+        val md = if (fresh) c.metadata.also { lastMd = it } else lastMd
         val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: n?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: media?.title.orEmpty()
         val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
@@ -896,12 +999,12 @@ class DotController(val app: Application) {
             ?: n?.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull()
             // l'ancienne pochette seulement pour le même morceau (au changement, le titre arrive avant l'image)
             ?: media?.art?.takeIf { media?.title == title && media?.artist == artist }
-        val state = c.playbackState?.state
+        val st = c.playbackState
+        val state = st?.state
         val playing = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
         if (!playing && media?.playing != false) pausedAt = SystemClock.uptimeMillis()
         // lecture lancée ici alors que les AirPods sont sur l'iPhone : on les reprend (passage automatique)
         if (playing && media?.playing == false && podsUp && !pausedByEar) pods?.takeOver()
-        val st = c.playbackState
         media = MediaInfo(
             title, artist, art, playing,
             position = st?.position ?: 0, duration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0,
@@ -920,6 +1023,10 @@ class DotController(val app: Application) {
         media = null
         mediaKey = null
         mediaContent = null
+        lastMd = null
+        // ne garde pas la dernière pochette en mémoire (ces deux champs ne servent qu'à comparer)
+        accentArt = null
+        shownArt = null
     }
 
     private fun mediaVisible(): Boolean {
@@ -960,13 +1067,17 @@ class DotController(val app: Application) {
             title = title.ifBlank { appLabel(sbn.packageName) },
             text = text,
             content = n.contentIntent,
-            actions = n.actions.orEmpty().take(2).mapNotNull { a ->
-                val t = a.title?.toString() ?: return@mapNotNull null
-                val pi = a.actionIntent ?: return@mapNotNull null
-                t to pi
-            },
+            actions = twoActions(n),
         )
     }
+
+    /** Les deux premiers boutons de la notification (libellé, action), sans ceux qui sont incomplets. */
+    private fun twoActions(n: Notification): List<Pair<String, PendingIntent>> =
+        n.actions.orEmpty().take(2).mapNotNull { a ->
+            val t = a.title?.toString() ?: return@mapNotNull null
+            val pi = a.actionIntent ?: return@mapNotNull null
+            t to pi
+        }
 
     private fun isNav(sbn: StatusBarNotification): Boolean =
         sbn.packageName in NAV_APPS && (sbn.notification.category == Notification.CATEGORY_NAVIGATION || sbn.packageName == "com.waze" ||
@@ -983,11 +1094,18 @@ class DotController(val app: Application) {
     private fun onNav(sbn: StatusBarNotification, title: String, text: String) {
         val n = sbn.notification
         actPkg[Act.NAV] = sbn.packageName
-        val arrow = n.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull(96)
-            ?: nav?.arrow?.takeIf { nav?.key == sbn.key }
+        val old = nav?.arrow?.takeIf { nav?.key == sbn.key }
+        val fresh = n.getLargeIcon()?.loadDrawable(app)?.toBitmapOrNull(96)
+        // Chaque mise à jour apporte un nouvel objet Bitmap : si l'image est la même, on garde l'ancien,
+        // sinon la signature change et tout le contenu est reconstruit (et ré-animé) pour rien
+        val arrow = if (fresh != null && old != null && fresh !== old && sameImage(fresh, old)) old else fresh ?: old
         val (dist, instr) = if (title.any { it.isDigit() } || text.isBlank()) title to text else text to title
         nav = NavInfo(sbn.key, dist.ifBlank { "Itinéraire" }, instr, arrow, n.contentIntent)
     }
+
+    private fun sameImage(a: Bitmap, b: Bitmap): Boolean = try {
+        !a.isRecycled && !b.isRecycled && a.width == b.width && a.height == b.height && a.sameAs(b)
+    } catch (_: Throwable) { false }
 
     private fun onRec(sbn: StatusBarNotification) {
         val n = sbn.notification
@@ -1011,11 +1129,7 @@ class DotController(val app: Application) {
             whenMs = n.`when`,
             countDown = n.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN),
             content = n.contentIntent,
-            actions = n.actions.orEmpty().take(2).mapNotNull { a ->
-                val t = a.title?.toString() ?: return@mapNotNull null
-                val pi = a.actionIntent ?: return@mapNotNull null
-                t to pi
-            },
+            actions = twoActions(n),
         )
     }
 
@@ -1185,16 +1299,24 @@ class DotController(val app: Application) {
     /** Glisser vers le haut sur le Dot déplié : il se replie en suivant le doigt. Faux si rien à suivre. */
     fun collapseDragStart(): Boolean {
         if (!mode.expanded || mode == Mode.EXP_CALL_IN) { onSwipeUp(); return false }
-        main.removeCallbacks(collapse)
-        val a = alert; val u = userExpanded; val f = focus; val sr = somaReply; val po = podsOpen
-        alert = null; userExpanded = false; focus = null; somaReply = null; podsOpen = false
+        // forme visée : celle qu'aurait le Dot sans ce qui le tient déplié
+        val a = alert; val u = userExpanded; val f = focus; val sr = somaReply; val po = podsOpen; val ci = caseInfo
+        clearTransient()
         val m2 = decide()
-        alert = a; userExpanded = u; focus = f; somaReply = sr; podsOpen = po
+        alert = a; userExpanded = u; focus = f; somaReply = sr; podsOpen = po; caseInfo = ci
+        // Rien à replier (réveil qui sonne) : pas de suivi du doigt. Sinon le contenu s'effaçait sous le doigt
+        // et restait effacé au relâcher, le rendu suivant étant identique.
+        if (m2 == mode) { onSwipeUp(); return false }
+        main.removeCallbacks(collapse)
+        dragMode = mode
         val (w2, h2) = sizeOf(m2)
         pill.beginCollapseDrag(w2, h2, radiusOf(m2, h2))
         boostRefresh(1500)
         return true
     }
+
+    /** Mode affiché au début du repli au doigt : sert à voir s'il a changé pendant le geste (bandeau expiré…). */
+    private var dragMode: Mode? = null
 
     fun collapseDragMove(up: Float) {
         // un peu de résistance au début, puis la forme suit franchement
@@ -1203,13 +1325,32 @@ class DotController(val app: Application) {
     }
 
     fun collapseDragEnd(vy: Float) {
+        // Le Dot a changé d'état pendant le geste : la forme tirée au doigt ne correspond plus à rien,
+        // on force un rendu complet vers son état réel (revenir à la forme d'avant le geste serait faux)
+        val changed = mode != dragMode
+        dragMode = null
         if (pill.dragProgress > 0.33f || vy < -700f) {
-            alert = null; somaReply = null; podsOpen = false; userExpanded = false; focus = null
+            clearTransient()
+            if (changed) signature = ""
             render() // repart de la forme actuelle : le ressort termine le mouvement
+        } else if (changed) {
+            signature = ""
+            render()
+            if (userExpanded) bumpCollapse()
         } else {
             pill.cancelCollapseDrag()
             if (userExpanded) bumpCollapse()
         }
+    }
+
+    /** Referme tout ce qui tient le Dot déplié pour un moment (bandeau, Sōma, AirPods, boîtier, activité dépliée). */
+    private fun clearTransient() {
+        alert = null
+        somaReply = null
+        podsOpen = false
+        caseInfo = null
+        userExpanded = false
+        focus = null
     }
 
     // ---------------------------------------------------------------- Sōma : tirer pour ouvrir
@@ -1264,12 +1405,20 @@ class DotController(val app: Application) {
 
     private val somaPaint by lazy { android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 14.5f * ctx.resources.displayMetrics.scaledDensity } }
     private fun somaLineH() = (somaPaint.fontSpacing * 1.1f).toInt()
+    // signature et taille la demandent à chaque rendu : on ne remet en page que si le texte ou la largeur change
+    private var somaLinesText: String? = null
+    private var somaLinesW = 0
+    private var somaLinesN = 1
+
     private fun somaLines(): Int {
         val t = somaShown()
         val w = geo.expW - dp(32)
         if (w <= 0) return 1
+        if (t == somaLinesText && w == somaLinesW) return somaLinesN
         val l = android.text.StaticLayout.Builder.obtain(t, 0, t.length, somaPaint, w).setLineSpacing(0f, 1.1f).build()
-        return l.lineCount.coerceIn(1, SOMA_MAX_LINES)
+        somaLinesText = t; somaLinesW = w
+        somaLinesN = l.lineCount.coerceIn(1, SOMA_MAX_LINES)
+        return somaLinesN
     }
 
     private fun somaPanel(): View {
@@ -1325,7 +1474,7 @@ class DotController(val app: Application) {
     /** Toucher ailleurs que sur le Dot déplié : il se réduit (sauf appel entrant, qui attend une réponse). */
     fun onOutsideTouch() {
         if (!mode.expanded || mode == Mode.EXP_CALL_IN || replying) return
-        main.post { alert = null; somaReply = null; podsOpen = false; caseInfo = null; userExpanded = false; focus = null; render() }
+        main.post { clearTransient(); render() }
     }
 
     /** Glisser sur le côté : écarte le Dot replié (comme sur iOS), ou le replie s'il est déplié. */
@@ -1335,12 +1484,7 @@ class DotController(val app: Application) {
         if (mode == Mode.EXP_CALL_IN) return
         // Dot replié : on le met de côté tant que son activité ne change pas (morceau, minuteur, appel)
         if (mode.compact && !userExpanded) { dismissCurrent(); return }
-        alert = null
-        somaReply = null
-        podsOpen = false
-        caseInfo = null
-        userExpanded = false
-        focus = null
+        clearTransient()
         render()
     }
 
@@ -1367,21 +1511,31 @@ class DotController(val app: Application) {
         val f = RectF(shape); pill.matrix.mapRect(f); f.offset(loc[0].toFloat(), loc[1].toFloat())
         if (f.isEmpty) { fire(pi); return }
         val icon = try { app.packageManager.getApplicationIcon(pi.creatorPackage ?: "") } catch (_: Throwable) { null }
-        // lancement hors du fil principal : l'appel au système bloquait une image de l'animation
-        launcher.play(f, icon) { launchThread.post { fire(pi) } }
+        // Lancement hors du fil principal : l'appel au système bloquait une image de l'animation.
+        // Les options (qui lisent la pilule) sont préparées ici, sur le fil principal ; seul l'envoi part ailleurs.
+        launcher.play(f, icon) { val opts = launchOptions(); launchThread.post { send(pi, opts) } }
     }
 
-    private fun fire(pi: PendingIntent) {
+    private fun fire(pi: PendingIntent) = send(pi, launchOptions())
+
+    /** L'app sort du Dot pour remplir l'écran (comme depuis le Dynamic Island). Fil principal (lit la pilule). */
+    private fun launchOptions(): android.os.Bundle? = try {
+        val opts = try {
+            val sr = Rect(shape).takeIf { !it.isEmpty } ?: Rect(0, 0, pill.width, pill.height)
+            ActivityOptions.makeClipRevealAnimation(pill, sr.left, sr.top, sr.width(), sr.height())
+        } catch (t: Throwable) { ActivityOptions.makeBasic() }
+        if (Build.VERSION.SDK_INT >= 34) {
+            opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }
+        opts.toBundle()
+    } catch (t: Throwable) {
+        log("action impossible : $t")
+        null
+    }
+
+    private fun send(pi: PendingIntent, opts: android.os.Bundle?) {
         try {
-            // L'app sort du Dot pour remplir l'écran (comme depuis le Dynamic Island)
-            val opts = try {
-                val sr = Rect(shape).takeIf { !it.isEmpty } ?: Rect(0, 0, pill.width, pill.height)
-                ActivityOptions.makeClipRevealAnimation(pill, sr.left, sr.top, sr.width(), sr.height())
-            } catch (t: Throwable) { ActivityOptions.makeBasic() }
-            if (Build.VERSION.SDK_INT >= 34) {
-                opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-            }
-            pi.send(app, 0, null, null, null, null, opts.toBundle())
+            pi.send(app, 0, null, null, null, null, opts)
         } catch (t: Throwable) {
             log("action impossible : $t")
         }
@@ -1428,7 +1582,7 @@ class DotController(val app: Application) {
     val isLocked get() = locked
 
     /** App au premier plan (accroche sur CommandQueue) : son activité quitte le Dot tant qu'elle est ouverte. */
-    fun onForegroundApp(pkg: String?, early: Boolean = false) = main.post {
+    fun onForegroundApp(pkg: String?) = main.post {
         val p = pkg.orEmpty()
         if (p == foreground) return@post
         val prev = foreground
@@ -1436,17 +1590,12 @@ class DotController(val app: Application) {
         foreground = p
         if (fullscreen) updateFullscreen()
         publishCloseTarget()
-        main.removeCallbacks(shooter); main.removeCallbacks(homeShooter)
-        // (captures pour l'animation vers le Dot coupées : Android et One UI préviennent trop tard)
         // on quitte l'app d'une activité en cours : sa fenêtre rentre dans le Dot (avec rebond)
         val act = actPkg.entries.firstOrNull { it.value == prev }?.key
         if (act != null && screenOn && !locked && prev.isNotEmpty() && act in activities() && !isCamera(p)) {
             // Comme sur iOS (vidéo de référence, 1:31) : l'app se referme d'abord (animation du launcher),
             // puis le Dot « reprend » l'activité en gonflant avec un rebond franc.
-            main.removeCallbacks(returnRender)
-            // Le launcher a déjà prévenu au début de la fermeture (animation vers le Dot jouée) : rien à refaire.
-            // Sinon (prévenu tard), juste le rebond du Dot — rejouer l'image de l'app la ferait « réapparaître ».
-            if (SystemClock.uptimeMillis() - closeAnimAt > 1500) returnRender.run()
+            returnRender.run()
         } else render()
     }
 
@@ -1454,19 +1603,34 @@ class DotController(val app: Application) {
      * App au premier plan dès le début de la transition (la barre d'état ne le dit qu'une fois l'animation finie) :
      * écouteur de tâches de SystemUI, comme celui qu'utilise le launcher.
      */
+    /** Tâche du dessus, relue une fois la pile stabilisée. */
+    private val stackCheck = Runnable {
+        // la tâche qui a le focus (l'accueil compris) ; getRunningTasks ne donne jamais l'accueil sur Android 14
+        val pkg = try {
+            val atm = XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityTaskManager"), "getService")
+            val info = XposedHelpers.callMethod(atm, "getFocusedRootTaskInfo")
+            (XposedHelpers.getObjectField(info, "topActivity") as? android.content.ComponentName)?.packageName
+        } catch (_: Throwable) { null } ?: try {
+            app.getSystemService(android.app.ActivityManager::class.java).getRunningTasks(1).firstOrNull()?.topActivity?.packageName
+        } catch (_: Throwable) { null } ?: return@Runnable
+        if (dlogOn()) dlog("tâches : pile changée, dessus $pkg")
+        onForegroundApp(pkg)
+    }
+
     private fun watchTasks() {
         try {
             val l = object : android.app.TaskStackListener() {
                 override fun onTaskMovedToFront(taskInfo: android.app.ActivityManager.RunningTaskInfo) {
                     val pkg = taskInfo.topActivity?.packageName ?: taskInfo.baseActivity?.packageName ?: return
-                    onForegroundApp(pkg, early = true)
+                    if (dlogOn()) dlog("tâches : au premier plan $pkg")
+                    onForegroundApp(pkg)
                 }
-                // One UI ne signale pas toujours le retour à l'accueil par onTaskMovedToFront : on relit la tâche du dessus
+                // One UI ne signale pas toujours le retour à l'accueil par onTaskMovedToFront : on relit la tâche du dessus.
+                // Relue après la transition : lue tout de suite, Android 13/14 donnent encore l'app qu'on vient de quitter
+                // (le Dot revenait alors sur elle juste après l'accueil).
                 override fun onTaskStackChanged() {
-                    val pkg = try {
-                        app.getSystemService(android.app.ActivityManager::class.java).getRunningTasks(1).firstOrNull()?.topActivity?.packageName
-                    } catch (_: Throwable) { null } ?: return
-                    onForegroundApp(pkg, early = true)
+                    main.removeCallbacks(stackCheck)
+                    main.postDelayed(stackCheck, 350)
                 }
             }
             val atm = XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityTaskManager"), "getService")
@@ -1495,62 +1659,9 @@ class DotController(val app: Application) {
         io.post { try { android.provider.Settings.Global.putString(app.contentResolver, com.mirai.dynamicdot.hook.CloseToDot.KEY, v) } catch (t: Throwable) { log("cible du launcher non publiée : $t") } }
     }
 
-    private var closeAnimAt = 0L
-
-    /** Signal du launcher (début de la fermeture d'une app à activité) : elle rentre dans le Dot. */
-    private fun watchClosing() {
-        app.registerReceiver(object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: Context, i: android.content.Intent) {
-                val pkg = i.getStringExtra("pkg") ?: return
-                if (!screenOn || locked || geo.side != 0) return
-                closeAnimAt = SystemClock.uptimeMillis()
-                closeIntoDot(pkg)
-            }
-        }, android.content.IntentFilter(com.mirai.dynamicdot.hook.CloseToDot.ACTION_CLOSING), null, main, Context.RECEIVER_EXPORTED)
-    }
-
     private val returnRender = Runnable { pill.bouncyNext = true; render() }
-    private val shotGrabber by lazy { BackdropGrabber(scale = 0.35f, frameMs = 1000L) { _, _ -> } }
-    private var appShot: android.graphics.Bitmap? = null
-    private var homeShot: android.graphics.Bitmap? = null
     private val homePkg: String by lazy {
         try { app.packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName.orEmpty() } catch (_: Throwable) { "" }
-    }
-    /** Écran d'accueil posé : on en garde une image (fond de l'animation de retour vers le Dot). */
-    private val homeShooter = Runnable {
-        if (foreground != homePkg || !screenOn || locked) return@Runnable
-        val screen = wm.maximumWindowMetrics.bounds
-        shotGrabber.captureOnce(pill, Rect(screen)) { b -> if (b != null && foreground == homePkg) homeShot = b }
-    }
-    private var appShotPkg = ""
-    private var appShotAt = 0L
-
-    /** Tant qu'on est dans l'app d'une activité : une petite image de l'écran par seconde (pour l'animation de retour). */
-    private val shooter = object : Runnable {
-        override fun run() {
-            val pkg = foreground
-            if (!screenOn || locked || pkg.isEmpty() || pkg !in actPkg.values) return
-            val screen = wm.maximumWindowMetrics.bounds
-            shotGrabber.captureOnce(pill, Rect(screen)) { b ->
-                if (b != null && foreground == pkg) { appShot = b; appShotPkg = pkg; appShotAt = SystemClock.uptimeMillis() }
-            }
-            main.postDelayed(this, 900)
-        }
-    }
-
-    private fun closeIntoDot(pkg: String) {
-        if (geo.side != 0) { returnRender.run(); return }
-        // cible : la forme finale du Dot (il est en train de passer à l'activité)
-        val (w, h) = sizeOf(mode)
-        val f = RectF(geo.centerX - w / 2f, geo.top.toFloat(), geo.centerX + w / 2f, geo.top + h.toFloat())
-        val icon = try { app.packageManager.getApplicationIcon(pkg) } catch (_: Throwable) { null }
-        // image de l'app au moment où on la quitte (le launcher commence tout juste à la refermer)
-        val screen = wm.maximumWindowMetrics.bounds
-        // Android ne prévient qu'une fois l'app déjà refermée : on utilise la dernière image prise pendant qu'elle était ouverte
-        val shot = appShot?.takeIf { appShotPkg == pkg && SystemClock.uptimeMillis() - appShotAt < 2500 }
-        appShot = null
-        val home = homeShot
-        launcher.closeInto(f, icon, shot, home) { returnRender.run() }
     }
 
     /** Appareil photo au premier plan : pas d'activité dans le Dot (il ne gêne pas la visée). */
@@ -1594,7 +1705,7 @@ class DotController(val app: Application) {
         }
     }
 
-    private fun signatureOf(m: Mode): String = if (m == Mode.ALERT && alert?.key == PREVIEW_KEY) "preview" else when (m) {
+    private fun signatureOf(m: Mode): String = when (m) {
         Mode.IDLE -> "idle|$locked|$frontCam|$lockOpened"
         Mode.AUTH -> "auth"
         Mode.CHARGE -> "charge|${charge?.kind}|${charge?.level}"
@@ -1614,9 +1725,10 @@ class DotController(val app: Application) {
     }
 
     private fun sizeOf(m: Mode): Pair<Int, Int> = when (m) {
-        // caméra avant : One UI dessine un anneau noir autour d'elle, le Dot grandit pour le couvrir
-        Mode.IDLE -> if (ringMode(m)) geo.idleW to geo.ringH else geo.idleW to geo.idleH
-        Mode.AUTH -> if (ringMode(m)) geo.compactW to geo.ringH else geo.compactW to geo.compactH
+        // L'anneau noir que One UI dessine autour de la caméra avant est masqué (fenêtre ScreenDecorOverlay) :
+        // le Dot n'a plus à grandir pour le couvrir
+        Mode.IDLE -> geo.idleW to geo.idleH
+        Mode.AUTH -> geo.compactW to geo.compactH
         Mode.COMPACT_MEDIA, Mode.COMPACT_TIMER, Mode.COMPACT_CALL, Mode.COMPACT_REC -> geo.compactW to geo.compactH
         Mode.COMPACT_NAV -> min(geo.compactW + dp(24), geo.expW) to geo.compactH
         Mode.FLASH -> min(geo.compactW + dp(when (flash?.kind) { FlashInfo.Kind.HEADPHONES, FlashInfo.Kind.PODS_LOW -> 64; FlashInfo.Kind.LISTEN -> 120; else -> 84 }), geo.expW) to geo.compactH
@@ -1636,10 +1748,6 @@ class DotController(val app: Application) {
         Mode.EXP_MEDIA -> geo.expW to geo.contentTop + dp(158)
         Mode.EXP_TIMER, Mode.EXP_CALL, Mode.EXP_CALL_IN -> geo.expW to geo.contentTop + dp(66)
     }
-
-    /** La caméra avant sert (appli ou reconnaissance faciale) : la pilule couvre l'anneau noir de One UI. */
-    // L'anneau noir de One UI est désormais masqué (fenêtre ScreenDecorOverlay) : plus besoin de l'agrandir
-    private fun ringMode(m: Mode) = false
 
     private fun radiusOf(m: Mode, h: Int): Float = if (m.expanded) dp(30).toFloat() else h / 2f
 
@@ -1687,7 +1795,7 @@ class DotController(val app: Application) {
         val extra = 2f * pill.secondaryExtra(h.toFloat())
         fitStatusBar(m, w, h)
         val tC = SystemClock.uptimeMillis()
-        pill.nextTop = if (ringMode(m)) 0 else geo.top
+        pill.nextTop = geo.top
         val oldW = lp.width; val oldH = lp.height
         sizeWindow(max(pill.pw, w.toFloat()) * 1.12f + extra, max(pill.ph, h.toFloat()) * 1.12f, touchable)
         val resized = lp.width != oldW || lp.height != oldH
@@ -1698,7 +1806,7 @@ class DotController(val app: Application) {
         val start = Runnable {
             if (seq != renderSeq) return@Runnable
             updateCapture()
-            pill.nextTop = if (ringMode(m)) 0 else geo.top
+            pill.nextTop = geo.top
             pill.morph(w, h, radiusOf(m, h), pill.fillFor(m == Mode.IDLE), content, blur) {
                 if (mode == m) {
                     // Petit délai : la pilule est arrivée, on laisse la dernière image se poser avant de rétrécir la fenêtre
@@ -1716,7 +1824,7 @@ class DotController(val app: Application) {
         pushTouchRegion()
         publishCloseTarget()
         if (fullscreen) updateFullscreen()
-        dlog("chrono: $m vues=${tB - tA} ms, barre d'état=${tC - tB} ms, fenêtre=${tD - tC} ms, redimensionnée=$resized")
+        if (dlogOn()) dlog("chrono: $m vues=${tB - tA} ms, barre d'état=${tC - tB} ms, fenêtre=${tD - tC} ms, redimensionnée=$resized")
     }
 
     /** Contour : gris discret dès que le Dot est actif, vert quand le déverrouillage a réussi. */
@@ -1753,10 +1861,12 @@ class DotController(val app: Application) {
             lp.flags = if (mode.expanded && mode != Mode.EXP_CALL_IN) lp.flags or watchF else lp.flags and watchF.inv()
             val changed = lp.width != nw || lp.height != nh || lp.x != geo.xOffset || lp.flags != f0
             lp.width = nw; lp.height = nh; lp.x = geo.xOffset
-            if (changed && pill.isAttachedToWindow) wm.updateViewLayout(host, lp)
+            if (changed && pill.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
             pushTouchRegion()
             return
         }
+        // Appelée deux fois par rendu : on ne dérange le gestionnaire de fenêtres que si quelque chose change
+        val w0 = lp.width; val h0 = lp.height; val x0 = lp.x; val y0 = lp.y; val g0 = lp.gravity; val f0 = lp.flags
         // Largeur fixe (tout l'écran) : seule la hauteur change. Quand la largeur changeait à la fin d'une animation,
         // la fenêtre se recentrait une image avant la pilule, d'où le petit saut de côté puis le recentrage.
         val along = geo.screenW - 2 * abs(geo.xOffset)
@@ -1778,18 +1888,25 @@ class DotController(val app: Application) {
         else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val watch = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         lp.flags = if (mode.expanded && mode != Mode.EXP_CALL_IN) lp.flags or watch else lp.flags and watch.inv()
-        if (pill.isAttachedToWindow) wm.updateViewLayout(host, lp)
+        val changed = lp.width != w0 || lp.height != h0 || lp.x != x0 || lp.y != y0 || lp.gravity != g0 || lp.flags != f0
+        if (changed && pill.isAttachedToWindow) try { wm.updateViewLayout(host, lp) } catch (_: Throwable) {}
     }
 
     /** Ce qui change sans reconstruire : lecture/pause. */
     private fun applyLive() {
         val playing = media?.playing == true
-        playBtn?.setImageDrawable(Glyph(if (playing) Glyph.Kind.PAUSE else Glyph.Kind.PLAY, Palette.WHITE))
-        eqViews.forEach { it.playing = playing }
-        secEq?.playing = playing
+        // icône redessinée seulement quand l'état change (applyLive tourne à chaque rendu sans reconstruction)
+        val btn = playBtn
+        if (btn != null && playBtnPlaying != playing) {
+            playBtnPlaying = playing
+            btn.setImageDrawable(Glyph(if (playing) Glyph.Kind.PAUSE else Glyph.Kind.PLAY, Palette.WHITE))
+        }
+        // égaliseur (et capture du son) arrêté tant que le Dot n'est pas visible ; réaffecté seulement s'il change
+        val eqOn = playing && liveVisible
+        eqViews.forEach { if (it.playing != eqOn) it.playing = eqOn }
+        secEq?.let { if (it.playing != eqOn) it.playing = eqOn }
         auth?.let { authView?.phase = it }
         pill.setRim(rimFor(mode))
-        if (alert?.key == PREVIEW_KEY) previewText?.text = alert?.text
         // Pochette arrivée après le titre (ou changée) : fondu sur place, sans rejouer la transition
         val art = media?.art
         val prevArt = shownArt
@@ -1811,13 +1928,16 @@ class DotController(val app: Application) {
 
     private val artViews = ArrayList<ImageView>()
     private var shownArt: Bitmap? = null
+    /** État affiché par le bouton lecture actuel (null : pas encore réglé). */
+    private var playBtnPlaying: Boolean? = null
 
     private fun build(m: Mode, w: Int, h: Int): View? {
         artViews.clear()
         playBtn = null
+        playBtnPlaying = null
         eqViews.clear()
-        previewText = null
         authView = null
+        somaText = null // ne garde pas le panneau Sōma (et toutes ses vues) une fois remplacé
         return when (m) {
             Mode.IDLE -> if (frontCam && !locked) FrameLayout(ctx).apply {
                 addView(View(ctx).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.GREEN) } },
@@ -1874,10 +1994,15 @@ class DotController(val app: Application) {
         val f = FrameLayout(ctx)
         f.addView(text(label, 13f, color, bold = true), FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(16) })
         val right = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        right.addView(text("${c.level} %", 13f, if (c.kind == ChargeInfo.Kind.UNPLUGGED) Palette.WHITE else color, bold = true).apply { fontFeatureSettings = "tnum" })
-        right.addView(BatteryView(ctx, c), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
+        right.addLevel(c, if (c.kind == ChargeInfo.Kind.UNPLUGGED) Palette.WHITE else color)
         f.addView(right, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(14) })
         return f
+    }
+
+    /** Pourcentage (chiffres à chasse fixe) puis petite pile, à droite d'une pilule. */
+    private fun LinearLayout.addLevel(info: ChargeInfo, textColor: Int) {
+        addView(text("${info.level} %", 13f, textColor, bold = true).apply { fontFeatureSettings = "tnum" })
+        addView(BatteryView(ctx, info), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
     }
 
     private fun torchPill(): View {
@@ -1912,11 +2037,9 @@ class DotController(val app: Application) {
         if (fl.kind == FlashInfo.Kind.LISTEN) {
             right.addView(text(fl.label, 13f, Palette.WHITE, bold = true))
         } else if (fl.kind == FlashInfo.Kind.PODS_LOW) {
-            right.addView(text("${fl.level} %", 13f, Palette.RED, bold = true).apply { fontFeatureSettings = "tnum" })
-            right.addView(BatteryView(ctx, ChargeInfo(ChargeInfo.Kind.LOW, fl.level)), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
+            right.addLevel(ChargeInfo(ChargeInfo.Kind.LOW, fl.level), Palette.RED)
         } else if (fl.kind == FlashInfo.Kind.HEADPHONES && fl.level >= 0) {
-            right.addView(text("${fl.level} %", 13f, Palette.WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
-            right.addView(BatteryView(ctx, ChargeInfo(ChargeInfo.Kind.UNPLUGGED, fl.level)), LinearLayout.LayoutParams(dp(27), dp(13)).apply { marginStart = dp(6) })
+            right.addLevel(ChargeInfo(ChargeInfo.Kind.UNPLUGGED, fl.level), Palette.WHITE)
         } else {
             right.addView(text(fl.label, 13f, if (fl.kind == FlashInfo.Kind.HEADPHONES) Palette.GREEN else color, bold = true))
         }
@@ -2009,7 +2132,9 @@ class DotController(val app: Application) {
                     }
                     val state = i.getIntExtra(android.bluetooth.BluetoothProfile.EXTRA_STATE, -1)
                     if (state == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED && pods?.device == dev) {
+                        // close() vide le canal avant que la lecture s'arrête : onLink(false) ne sera pas appelé
                         pods?.close(); podsUp = false; podsBattery = null
+                        resetEar()
                         if (mode == Mode.EXP_PODS) { podsOpen = false; render() }
                     }
                     if (state != android.bluetooth.BluetoothProfile.STATE_CONNECTED) return
@@ -2023,23 +2148,42 @@ class DotController(val app: Application) {
                 } catch (t: Throwable) { log("écouteurs : $t") }
             }
         }, f, Context.RECEIVER_EXPORTED)
+        PodsBridge.setMode = { m -> podsSetMode(m) }
+        PodsBridge.setSpatial = { on -> podsSetSpatial(on) }
         // interface système redémarrée alors que les AirPods étaient déjà connectés
-        PodsBridge.setMode = { m -> withPods { it.setMode(m) }; lastPodsMode = m; main.postDelayed({ pushPodsState(); if (mode == Mode.EXP_PODS || mode == Mode.EXP_MEDIA) render() }, 300) }
-        PodsBridge.setSpatial = { on -> setSpatial(on); pushPodsState(); if (mode == Mode.EXP_PODS) render() }
-        PodsBridge.openPanel = { if (podsUp) { podsOpen = true; bumpPods(); render() } }
         main.postDelayed({ connectedPods()?.let { d -> log("AirPods : déjà connectés, ouverture du canal"); podsLink()?.connect(d) } ?: log("AirPods : aucun connecté au démarrage") }, 2500)
     }
 
+    /** Mode d'écoute demandé (commande, centre de contrôle) : envoyé aux AirPods, puis état et affichage rafraîchis. */
+    private fun podsSetMode(m: Int) {
+        withPods { it.setMode(m) }
+        lastPodsMode = m
+        // envoi forcé : l'app a déjà affiché le mode demandé, elle doit recevoir le mode réel même s'il n'a pas changé (échec)
+        main.postDelayed({ pushPodsState(force = true); if (mode == Mode.EXP_PODS || mode == Mode.EXP_MEDIA) render() }, 300)
+    }
+
+    private fun podsSetSpatial(on: Boolean) {
+        setSpatial(on)
+        pushPodsState(force = true)
+        if (mode == Mode.EXP_PODS) render()
+    }
+
+    private fun btAdapter(): android.bluetooth.BluetoothAdapter? =
+        try { app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter } catch (_: Throwable) { null }
+
+    private fun leScanner(): android.bluetooth.le.BluetoothLeScanner? =
+        try { btAdapter()?.bluetoothLeScanner } catch (_: Throwable) { null }
+
     @android.annotation.SuppressLint("MissingPermission")
     private fun connectedPods(): android.bluetooth.BluetoothDevice? = try {
-        app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices.firstOrNull { d ->
+        btAdapter()?.bondedDevices?.firstOrNull { d ->
             AirPodsLink.isAirPods(d) && (d.javaClass.getMethod("isConnected").invoke(d) as Boolean)
         }
     } catch (_: Throwable) { null }
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun bondedPods(): android.bluetooth.BluetoothDevice? = try {
-        app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices.firstOrNull { AirPodsLink.isAirPods(it) }
+        btAdapter()?.bondedDevices?.firstOrNull { AirPodsLink.isAirPods(it) }
     } catch (_: Throwable) { null }
 
     // ---------------------------------------------------------------- AirPods : boîtier ouvert, audio spatial, état pour l'app
@@ -2047,8 +2191,9 @@ class DotController(val app: Application) {
     private var caseInfo: CaseInfo? = null
     private var caseScanning: android.bluetooth.le.ScanCallback? = null
     private var lidOpen: Boolean? = null
-    private var lidSeenAt = 0L
     private var caseShownAt = 0L
+    /** Dernière demande de scan envoyée à l'app (null : aucune depuis le démarrage). */
+    private var caseSent: Boolean? = null
     private val caseEnd = Runnable { caseInfo = null; render() }
     private val lidClosed = Runnable { lidOpen = false }
 
@@ -2069,11 +2214,14 @@ class DotController(val app: Application) {
      */
     private fun caseScan(on: Boolean) {
         val want = on && glass.podsPopup && bondedPods() != null
-        try {
+        // Le récepteur de l'app est déclaré dans son manifeste : chaque envoi relance son processus.
+        // On ne prévient donc que d'un changement (pas d'arrêt répété à chaque extinction sans AirPods).
+        if (want != caseSent) try {
             app.sendBroadcast(android.content.Intent("com.mirai.dynamicdot.action.CASE_SCAN")
                 .setPackage("com.mirai.dynamicdot").putExtra("on", want))
+            caseSent = want
         } catch (t: Throwable) { log("AirPods : app MirAi injoignable pour la balise ($t)") }
-        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null }
+        val scanner = leScanner()
         if (!want) {
             caseScanning?.let { cb -> try { scanner?.stopScan(cb) } catch (_: Throwable) {} }
             caseScanning = null
@@ -2099,8 +2247,7 @@ class DotController(val app: Application) {
 
     /** Diagnostic : 20 s de scan sans filtre, résumé dans le journal (balises Apple par type). */
     private fun bleProbe() {
-        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null }
-            ?: run { log("sonde BLE : pas de scanner"); return }
+        val scanner = leScanner() ?: run { log("sonde BLE : pas de scanner"); return }
         var all = 0
         val apple = HashMap<String, Int>()
         val cb = object : android.bluetooth.le.ScanCallback() {
@@ -2125,7 +2272,8 @@ class DotController(val app: Application) {
 
     /** Une balise du boîtier (fil principal). La fenêtre s'ouvre quand le couvercle passe de fermé à ouvert. */
     private fun onBeacon(d: ByteArray, rssi: Int) {
-        dlog("AirPods : balise reçue (${d.size} octets, rssi=$rssi) ${d.take(10).joinToString(" ") { "%02X".format(it) }}")
+        // reçue pour chaque balise alentour (AirPods des voisins compris) : rien n'est formaté si le journal est coupé
+        if (dlogOn()) dlog("AirPods : balise reçue (${d.size} octets, rssi=$rssi) ${d.take(10).joinToString(" ") { "%02X".format(it) }}")
         if (d.size < 11 || d[0].toInt() != 0x07) return
         if (rssi < -75) return // seulement un boîtier tout près du téléphone
         val status = d[5].toInt() and 0xFF
@@ -2136,13 +2284,14 @@ class DotController(val app: Application) {
         fun pct(n: Int) = when (n) { in 0..9 -> n * 10 + 5; in 10..14 -> 100; else -> -1 }
         val l = pct(if (flipped) (podsB shr 4) and 0xF else podsB and 0xF)
         val rr = pct(if (flipped) podsB and 0xF else (podsB shr 4) and 0xF)
+        val caseLevel = pct(flagsCase and 0xF)
         val flags = (flagsCase shr 4) and 0xF
-        val info = CaseInfo(l, rr, pct(flagsCase and 0xF),
+        // « connectés ici ? » demande plusieurs appels Bluetooth : seulement quand la fenêtre est montrée ou mise à jour
+        fun info(connected: Boolean) = CaseInfo(l, rr, caseLevel,
             if (flipped) flags and 0x2 != 0 else flags and 0x1 != 0,
             if (flipped) flags and 0x1 != 0 else flags and 0x2 != 0,
-            flags and 0x4 != 0, connected = connectedPods() != null)
-        dlog("AirPods : balise rssi=$rssi couvercle=${if (open) "ouvert" else "fermé"} G=$l D=$rr boîtier=${info.case}")
-        lidSeenAt = SystemClock.uptimeMillis()
+            flags and 0x4 != 0, connected = connected)
+        if (dlogOn()) dlog("AirPods : balise rssi=$rssi couvercle=${if (open) "ouvert" else "fermé"} G=$l D=$rr boîtier=$caseLevel")
         main.removeCallbacks(lidClosed); main.postDelayed(lidClosed, 2500)
         val was = lidOpen
         lidOpen = open
@@ -2150,9 +2299,9 @@ class DotController(val app: Application) {
         val worn = podsUp && inEar == 2
         if (open && was != true && screenOn && !worn && SystemClock.uptimeMillis() - caseShownAt > 8000) {
             caseShownAt = SystemClock.uptimeMillis()
-            log("AirPods : boîtier ouvert (G ${info.left}, D ${info.right}, boîtier ${info.case})")
-            showCase(info)
-        } else if (mode == Mode.CASE && open) { caseInfo = info.copy(connected = caseInfo?.connected == true || info.connected); render() }
+            log("AirPods : boîtier ouvert (G $l, D $rr, boîtier $caseLevel)")
+            showCase(info(connectedPods() != null))
+        } else if (mode == Mode.CASE && open) { caseInfo = info(caseInfo?.connected == true || connectedPods() != null); render() }
         else if (!open && mode == Mode.CASE) { main.removeCallbacks(caseEnd); main.postDelayed(caseEnd, 600) }
     }
 
@@ -2234,16 +2383,30 @@ class DotController(val app: Application) {
     /** Dolby Atmos (stéréo spatialisée), tel que réglé par MirAi ; null = jamais touché. */
     private var dolbyOn: Boolean? = null
 
-    /** État des AirPods envoyé à l'app MirAi (page des Paramètres, bouton du centre de contrôle). */
-    private fun pushPodsState() {
+    /** Dernier état diffusé à l'app (voir pushPodsState). */
+    private var podsStateSent = ""
+
+    /**
+     * État des AirPods envoyé à l'app MirAi (page des Paramètres, bouton du centre de contrôle).
+     * Son récepteur est déclaré dans le manifeste (chaque envoi réveille l'app) : on ne diffuse que ce qui change,
+     * sauf demande explicite de l'app ([force], commande « airpods_state »).
+     */
+    private fun pushPodsState(force: Boolean = false) {
         val b = podsBattery
-        PodsBridge.update(podsUp, if (podsUp) (pods?.mode?.takeIf { it > 0 } ?: lastPodsMode) else 0, b?.buds ?: -1, spatialOn())
+        val spatial = spatialOn()
+        PodsBridge.update(podsUp, if (podsUp) (pods?.mode?.takeIf { it > 0 } ?: lastPodsMode) else 0, b?.buds ?: -1, spatial)
+        val name = pods?.device?.let { nameOf(it).substringBefore(" de ") } ?: "AirPods"
+        val left = b?.left ?: -1; val right = b?.right ?: -1; val case = b?.case ?: -1
+        val podMode = pods?.mode ?: 0
+        val key = "$podsUp|$name|$left|$right|$case|$podMode|$spatial"
+        if (!force && key == podsStateSent) return
         try {
             app.sendBroadcast(android.content.Intent("com.mirai.dynamicdot.action.AIRPODS_STATE").setPackage("com.mirai.dynamicdot")
                 .putExtra("up", podsUp)
-                .putExtra("name", pods?.device?.let { nameOf(it).substringBefore(" de ") } ?: "AirPods")
-                .putExtra("left", b?.left ?: -1).putExtra("right", b?.right ?: -1).putExtra("case", b?.case ?: -1)
-                .putExtra("mode", pods?.mode ?: 0).putExtra("spatial", spatialOn()))
+                .putExtra("name", name)
+                .putExtra("left", left).putExtra("right", right).putExtra("case", case)
+                .putExtra("mode", podMode).putExtra("spatial", spatial))
+            podsStateSent = key
         } catch (_: Throwable) {}
     }
 
@@ -2253,7 +2416,7 @@ class DotController(val app: Application) {
      */
     @android.annotation.SuppressLint("MissingPermission")
     private fun scanApplePods(dev: android.bluetooth.BluetoothDevice) {
-        val scanner = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bluetoothLeScanner } catch (_: Throwable) { null } ?: return
+        val scanner = leScanner() ?: return
         var stopped = false
         val cb = object : android.bluetooth.le.ScanCallback() {
             override fun onScanResult(type: Int, r: android.bluetooth.le.ScanResult) {
@@ -2291,6 +2454,15 @@ class DotController(val app: Application) {
     private var pausedByEar = false
     private val podsClose = Runnable { podsOpen = false; render() }
     private fun bumpPods() { main.removeCallbacks(podsClose); main.postDelayed(podsClose, scaled(8000)) }
+
+    /**
+     * Canal coupé : l'état des oreilles repart de zéro. Sinon, à la reconnexion (parfois des heures après),
+     * le premier relevé « deux écouteurs portés » relançait la lecture mise en pause autrefois.
+     */
+    private fun resetEar() {
+        inEar = -1
+        pausedByEar = false
+    }
 
     @android.annotation.SuppressLint("MissingPermission", "HardwareIds")
     private var linkUpAt = 0L
@@ -2352,13 +2524,13 @@ class DotController(val app: Application) {
 
     private fun podsLink(): AirPodsLink? {
         pods?.let { return it }
-        val adapter = try { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter } catch (_: Throwable) { null } ?: return null
+        val adapter = btAdapter() ?: return null
         val mac = (try { adapter.address } catch (_: Throwable) { null })?.takeIf { it != "02:00:00:00:00:00" }
             ?: android.provider.Settings.Secure.getString(app.contentResolver, "bluetooth_address").orEmpty()
         return AirPodsLink(adapter, mac.uppercase(), main, object : AirPodsLink.Listener {
             override fun onLink(up: Boolean, error: String?) {
                 podsUp = up
-                if (up) { linkUpAt = SystemClock.uptimeMillis(); caseWatchUntil = linkUpAt + 8000 } else { earL = -1; earR = -1 }
+                if (up) { linkUpAt = SystemClock.uptimeMillis(); caseWatchUntil = linkUpAt + 8000 } else { earL = -1; earR = -1; resetEar() }
                 log(if (up) "AirPods : canal de contrôle connecté" else "AirPods : canal fermé${error?.let { " ($it)" } ?: ""}")
                 val todo = podsTodo; podsTodo = null
                 if (up) todo?.let { t -> pods?.let(t) }
@@ -2386,7 +2558,7 @@ class DotController(val app: Application) {
                 // Pas juste après la connexion : les AirPods annoncent alors leur mode, ce n'est pas un changement
                 // (la pilule « Connectés » doit passer seule).
                 val justLinked = SystemClock.uptimeMillis() - linkUpAt < 5000
-                if (shown != 0 && shown != m && !justLinked) showFlash(FlashInfo(FlashInfo.Kind.LISTEN, modeName(m), m), 1800)
+                if (shown != 0 && shown != m && !justLinked) showFlash(FlashInfo(FlashInfo.Kind.LISTEN, PodsBridge.modeName(m), m), 1800)
             }
             override fun onEar(primary: Int, secondary: Int) {
                 earL = primary; earR = secondary
@@ -2412,9 +2584,6 @@ class DotController(val app: Application) {
 
     private var lastPodsMode = 0
 
-    private fun modeName(m: Int) = when (m) {
-        1 -> "Désactivé"; 2 -> "Réduction du bruit"; 3 -> "Transparence"; 4 -> "Adaptatif"; else -> "AirPods"
-    }
     private fun modeGlyph(m: Int) = when (m) {
         2 -> Glyph.Kind.ANC; 3 -> Glyph.Kind.TRANSPARENCY; 4 -> Glyph.Kind.ADAPTIVE; else -> Glyph.Kind.NOISE_OFF
     }
@@ -2625,7 +2794,8 @@ class DotController(val app: Application) {
         val c = mediaController ?: return null
         // note « cœur » standard d'Android
         if (c.ratingType == android.media.Rating.RATING_HEART) {
-            val r = c.metadata?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+            // dernières métadonnées reçues : les redemander recopierait toute la pochette pour une note
+            val r = (lastMd ?: c.metadata)?.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
             return "rating" to (r?.hasHeart() == true)
         }
         val acts = c.playbackState?.customActions.orEmpty()
@@ -2751,7 +2921,6 @@ class DotController(val app: Application) {
         val meta = if (a.title == "Envoyé") "" else listOf(a.app, "maintenant").filter { it.isNotBlank() }.joinToString(" · ")
         head.addView(text(meta, 11.5f, 0x8CFFFFFF.toInt()), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         val body = text(a.text, 13.5f, 0xE0FFFFFF.toInt()).apply { maxLines = 2; setLineSpacing(0f, 1.08f) }
-        if (a.key == PREVIEW_KEY) previewText = body
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(head, LinearLayout.LayoutParams(-1, -2))
@@ -2901,17 +3070,30 @@ class DotController(val app: Application) {
         if (art === accentArt) return accentColor
         accentArt = art
         accentColor = try {
-            val small = Bitmap.createScaledBitmap(if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art, 24, 24, true)
+            val src = if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art
+            val small = Bitmap.createScaledBitmap(src, 24, 24, true)
+            val px = IntArray(24 * 24)
+            small.getPixels(px, 0, 24, 0, 0, 24, 24)
+            // images intermédiaires rendues tout de suite (createScaledBitmap peut renvoyer sa source : jamais la pochette)
+            if (small !== art) small.recycle()
+            if (src !== art && src !== small) src.recycle()
             val hsv = FloatArray(3)
-            var best = -1f; var r = 0f; var g = 0f; var b = 0f; var n = 0f
-            val scored = ArrayList<Pair<Float, Int>>()
-            for (y in 0 until 24) for (x in 0 until 24) {
-                val c = small.getPixel(x, y)
-                android.graphics.Color.colorToHSV(c, hsv)
-                scored += (hsv[1] * (0.35f + hsv[2])) to c
+            val score = FloatArray(px.size)
+            for (i in px.indices) {
+                android.graphics.Color.colorToHSV(px[i], hsv)
+                score[i] = hsv[1] * (0.35f + hsv[2])
             }
-            scored.sortByDescending { it.first }
-            for ((sc, c) in scored.take(40)) { if (sc > best) best = sc; r += android.graphics.Color.red(c); g += android.graphics.Color.green(c); b += android.graphics.Color.blue(c); n++ }
+            // les 40 pixels les plus vifs, du plus vif au moins vif (à égalité, l'ordre de l'image), sans liste d'objets
+            var best = -1f; var r = 0f; var g = 0f; var b = 0f; var n = 0f
+            val taken = BooleanArray(px.size)
+            repeat(40) {
+                var k = -1
+                for (i in px.indices) if (!taken[i] && (k < 0 || score[i] > score[k])) k = i
+                taken[k] = true
+                val c = px[k]
+                if (score[k] > best) best = score[k]
+                r += android.graphics.Color.red(c); g += android.graphics.Color.green(c); b += android.graphics.Color.blue(c); n++
+            }
             val avg = android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
             android.graphics.Color.colorToHSV(avg, hsv)
             if (best < 0.12f) Palette.LILAC else {
@@ -2950,7 +3132,6 @@ class DotController(val app: Application) {
         const val LOW_LEVEL = 20
         const val EXPANDED_MS = 6000L
         const val PAUSED_VISIBLE_MS = 15000L
-        const val PREVIEW_KEY = "mirai:glass-preview"
         /** Le Dot n'est pas en verre (choix MirAi) ; le code reste là si on change d'avis. */
         const val DOT_GLASS = false
         /**
@@ -2969,6 +3150,7 @@ class DotController(val app: Application) {
             } catch (t: Throwable) { false }
         }
         const val PERMISSION_CONTROL = "com.mirai.dynamicdot.permission.CONTROL"
+        const val ACTION_HOME = "com.mirai.dynamicdot.action.HOME"
 
         val QUIET_CATEGORIES = setOf(
             Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SERVICE,

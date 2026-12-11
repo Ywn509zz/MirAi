@@ -2,6 +2,7 @@ package com.mirai.dynamicdot.dot
 
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
@@ -12,10 +13,10 @@ import java.lang.ref.WeakReference
  * la barre s'efface quand le Dot se déplie, comme sur iOS.
  */
 class StatusBarFit {
-    private companion object { const val FADE_KEY = 0x7E4D4953 }
     private var root = WeakReference<View>(null)
+    /** Arbre de vues où l'écouteur de mise en page est déjà posé : jamais deux fois sur le même. */
+    private var hookedTree = WeakReference<ViewTreeObserver>(null)
     private var lastHide: Boolean? = null
-    private var lastWidth = Int.MIN_VALUE
 
     private fun statusBar(): View? {
         root.get()?.let { if (it.isAttachedToWindow) return it }
@@ -29,12 +30,23 @@ class StatusBarFit {
             }?.also { v ->
                 root = WeakReference(v)
                 // La barre se remet en page sans arrêt (One UI surtout) : on réapplique le dernier ajustement à chaque fois
-                v.viewTreeObserver.addOnGlobalLayoutListener { last?.let { (l, r, m, h) -> if (!busy) apply(l, r, m, h) } }
+                val tree = v.viewTreeObserver
+                if (hookedTree.get() !== tree) {
+                    hookedTree = WeakReference(tree)
+                    tree.addOnGlobalLayoutListener { last?.let { (l, r, m, h) -> if (!busy) apply(l, r, m, h) } }
+                }
             }
         } catch (t: Throwable) { null }
     }
 
-    private fun id(v: View, name: String) = v.resources.getIdentifier(name, "id", "com.android.systemui")
+    // Identifiants de SystemUI : fixes pour tout le processus, cherchés une seule fois (getIdentifier est lent
+    // et l'ajustement repasse à chaque mise en page de la barre)
+    private val ids = HashMap<String, Int>()
+    private fun id(v: View, name: String) = ids.getOrPut(name) { v.resources.getIdentifier(name, "id", "com.android.systemui") }
+
+    private val loc = IntArray(2)
+    private val clipRect = android.graphics.Rect()
+    private val curClip = android.graphics.Rect()
 
     private val natural = HashMap<Int, Int>()
     private val applied = HashMap<Int, Int>()
@@ -63,7 +75,6 @@ class StatusBarFit {
             contents.animate().cancel()
             contents.animate().alpha(if (hide) 0f else 1f).setDuration(if (hide) 120 else 260).start()
         }
-        val loc = IntArray(2)
         bar.findViewById<View>(id(bar, "notification_icon_area"))?.let { v ->
             v.getLocationOnScreen(loc)
             fit(v, dotLeft - loc[0] - margin)
@@ -81,21 +92,16 @@ class StatusBarFit {
                 c.getLocationOnScreen(loc)
                 if (loc[0] + c.width > dotLeft - margin) cut = minOf(cut, loc[0] - gx)
             }
-            val clip = if (cut == Int.MAX_VALUE) null else android.graphics.Rect(0, 0, cut.coerceAtLeast(0), g.height)
-            if (clip != g.clipBounds) g.clipBounds = clip
+            // rectangles réutilisés (setClipBounds copie le sien) ; getClipBounds(Rect) évite la copie du getter
+            val clip = if (cut == Int.MAX_VALUE) null else clipRect.apply { set(0, 0, cut.coerceAtLeast(0), g.height) }
+            val cur = if (g.getClipBounds(curClip)) curClip else null
+            if (clip != cur) g.clipBounds = clip
         }
         bar.findViewById<View>(id(bar, "system_icon_area"))?.let { v ->
             v.getLocationOnScreen(loc)
             val rightEdge = loc[0] + v.width
             fit(v, rightEdge - dotRight - margin)
         }
-    }
-
-    private fun fade(v: View, under: Boolean) {
-        val target = if (under) 0f else 1f
-        if (v.getTag(FADE_KEY) == target) return
-        v.setTag(FADE_KEY, target)
-        v.animate().alpha(target).setDuration(160).start()
     }
 
     /** Borne la largeur de [v] à [avail] px (cachée s'il ne reste presque rien), sinon taille naturelle. */

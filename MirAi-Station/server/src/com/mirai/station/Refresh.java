@@ -72,15 +72,17 @@ final class Refresh {
     }
 
     private static String get(String ns, String key) {
+        Process p = null;
         try {
-            Process p = Runtime.getRuntime().exec(new String[] { "settings", "get", ns, key });
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String s = r.readLine();
-                p.waitFor();
-                return s == null ? "null" : s.trim();
-            }
+            p = Runtime.getRuntime().exec(new String[] { "settings", "get", ns, key });
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String s = r.readLine();
+            p.waitFor();
+            return s == null ? "null" : s.trim();
         } catch (Exception e) {
             return "null";
+        } finally {
+            if (p != null) Sys.closeStreams(p);
         }
     }
 
@@ -89,6 +91,6 @@ final class Refresh {
     private static void delete(String ns, String key) { exec("settings", "delete", ns, key); }
 
     private static void exec(String... cmd) {
-        try { Runtime.getRuntime().exec(cmd).waitFor(); } catch (Exception ignored) {}
+        try { Sys.exec(cmd); } catch (Exception ignored) {}
     }
 }

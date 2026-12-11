@@ -18,13 +18,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Petit bouton carré en verre (≡, ⌕, +, micro…). */
-fun glassButton(c: Context, glyph: String, size: Float = 40f, onClick: () -> Unit) = TextView(c).apply {
+fun glassButton(c: Context, glyph: String, onClick: () -> Unit) = TextView(c).apply {
     text = glyph
     gravity = Gravity.CENTER
     setTextColor(Theme.TEXT)
     setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
     background = Theme.glass(c, 13f, Theme.GLASS_HI)
-    layoutParams = LinearLayout.LayoutParams(Theme.dpi(c, size), Theme.dpi(c, size))
+    layoutParams = LinearLayout.LayoutParams(Theme.dpi(c, 40f), Theme.dpi(c, 40f))
     setOnClickListener { onClick() }
 }
 

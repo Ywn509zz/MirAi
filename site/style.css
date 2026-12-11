@@ -4,7 +4,6 @@
 :root{
   --night:#03041A;
   --abyss:#080A3D;
-  --ultra:#1D16C8;
   --electric:#4C5BFF;
   --lilac:#D88CFF;
   --ice:#DCE4FF;
@@ -62,7 +61,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 
 /* ---------- En-tête ---------- */
 .top{
-  position:absolute;inset:0 0 auto;z-index:20;
+  position:absolute;top:0;right:0;left:0;z-index:20;
   display:flex;align-items:center;gap:32px;
   padding:22px var(--pad);
 }
@@ -76,6 +75,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 /* ---------- Hero ---------- */
 .hero{
   position:relative;
+  min-height:100vh; /* repli des navigateurs sans svh */
   min-height:100svh;
   display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);
   align-items:center;gap:40px;
@@ -102,6 +102,8 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
     0 50px 120px -30px rgba(76,91,255,.55),
     0 30px 60px -20px rgba(0,0,0,.8);
 }
+/* repli des navigateurs sans aspect-ratio : même hauteur, calculée */
+@supports not (aspect-ratio:1/1){.phone{height:calc(min(310px,78vw) * 19.3 / 9)}}
 .screen{
   position:relative;height:100%;border-radius:40px;overflow:hidden;
   background:#05063a url("assets/wallpaper.jpg") center/cover;
@@ -116,7 +118,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 /* ---------- Dynamic Dot ---------- */
 .dot{
   position:absolute;left:50%;top:12px;z-index:4;
-  translate:-50% 0;
+  transform:translateX(-50%);
   width:9em;height:2.8em;border-radius:3em;
   background:#000;
   overflow:hidden;
@@ -128,7 +130,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .dot[data-state="soma"]{width:19em;height:3.8em}
 
 .dot-layer{
-  position:absolute;inset:0;
+  position:absolute;top:0;right:0;bottom:0;left:0;
   display:flex;align-items:center;gap:1.1em;
   padding:0 1.4em 0 .9em;
   opacity:0;filter:blur(4px);
@@ -152,7 +154,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .bars i:nth-child(4){animation-delay:-.15s}
 @keyframes eq{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
 
-.avatar{width:4em;height:4em;border-radius:50%;flex:none;display:grid;place-items:center;font-size:1.4em;background:linear-gradient(140deg,var(--electric),var(--lilac))}
+.avatar{border-radius:50%;flex:none;display:grid;place-items:center;font-size:1.4em;background:linear-gradient(140deg,var(--electric),var(--lilac))}
 .dot-call .avatar{width:2.9em;height:2.9em}
 .call-btn{width:3.4em;height:3.4em;border-radius:50%;flex:none}
 .call-btn.no{background:#E5484D}
@@ -169,23 +171,28 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
   animation:breathe 2.4s ease-in-out infinite;
 }
 @keyframes breathe{50%{transform:scale(.82);box-shadow:0 0 .6em rgba(155,180,255,.5)}}
+/* hors de l'écran (classe posée par main.js), les animations en boucle se mettent en pause */
+.is-offscreen .mini-orb,.is-offscreen .bars i{animation-play-state:paused}
 
 /* ---------- Écran de verrouillage ---------- */
-.lock,.home{position:absolute;inset:0;transition:opacity .5s var(--ease),transform .6s var(--ease)}
+.lock,.home{position:absolute;top:0;right:0;bottom:0;left:0;transition:opacity .5s var(--ease),transform .6s var(--ease)}
+/* verre commun de la carte de verrouillage et du widget d'accueil */
+.lock-card,.home-widget{
+  background:rgba(12,12,60,.5);
+  border:1px solid rgba(220,228,255,.18);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
 .lock-card{
   position:absolute;left:14px;right:14px;bottom:96px;
   display:grid;grid-template-columns:auto 1px 1fr;align-items:center;gap:14px;
   padding:18px 18px;border-radius:22px;
-  background:rgba(12,12,60,.5);
-  border:1px solid rgba(220,228,255,.18);
-  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
 }
 .lock-time{font-size:2.6rem;line-height:1;color:var(--white);font-variant-numeric:tabular-nums}
 .lock-rule{height:48px;background:rgba(220,228,255,.4)}
 .lock-agenda{color:var(--muted);font-size:.88rem;line-height:1.3}
 
 .unlock{
-  position:absolute;left:50%;bottom:22px;translate:-50% 0;
+  position:absolute;left:50%;bottom:22px;transform:translateX(-50%);
   display:flex;flex-direction:column;align-items:center;gap:10px;
   background:none;border:0;cursor:grab;touch-action:none;padding:10px 20px;border-radius:20px;
 }
@@ -200,8 +207,6 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .home-widget{
   display:flex;align-items:center;gap:12px;font-size:10px;
   padding:14px 16px;border-radius:20px;
-  background:rgba(12,12,60,.5);border:1px solid rgba(220,228,255,.18);
-  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
 }
 .home-widget span:last-child{font-size:.9rem;color:var(--white)}
 .home-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 10px;margin-top:24px}
@@ -226,7 +231,6 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .band{padding:clamp(80px,12vw,150px) var(--pad);position:relative}
 .band-head{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr);gap:40px;align-items:end;max-width:1180px;margin:0 auto 56px}
 .band-head p{color:var(--muted);max-width:56ch}
-.note{max-width:1180px;margin:40px auto 0;color:var(--muted);font-size:.95rem}
 
 /* Dynamic Dot */
 .dot-band{background:linear-gradient(180deg,var(--night),var(--abyss) 55%,var(--night))}
@@ -289,7 +293,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
   user-select:none;
 }
 .desk-bar{
-  position:absolute;inset:0 0 auto;height:34px;z-index:50;
+  position:absolute;top:0;right:0;left:0;height:34px;z-index:50;
   display:flex;justify-content:space-between;align-items:center;padding:0 18px;
   font-size:.8rem;color:var(--white);
   background:rgba(3,4,26,.45);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
@@ -326,7 +330,9 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .notes p+p{margin-top:6px;color:var(--muted)}
 .store{list-style:none;display:grid;gap:10px}
 .store li{display:flex;align-items:center;gap:10px}
-.store i{width:32px;height:32px;border-radius:9px;background:linear-gradient(150deg,hsl(var(--h) 90% 70%),hsl(var(--h) 85% 45%))}
+/* même dégradé d'icône pour le Store et le dock */
+.store i,.dock button{background:linear-gradient(150deg,hsl(var(--h) 90% 70%),hsl(var(--h) 85% 45%))}
+.store i{width:32px;height:32px;border-radius:9px}
 .store button{margin-left:auto;border:0;border-radius:999px;padding:4px 12px;font-size:.75rem;background:rgba(255,255,255,.14);cursor:pointer}
 .store button.done{background:var(--white);color:var(--abyss)}
 .settings{display:grid;gap:12px}
@@ -337,7 +343,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .settings input:checked::after{transform:translateX(16px)}
 
 .dock{
-  position:absolute;left:50%;bottom:14px;translate:-50% 0;z-index:60;
+  position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:60;
   display:flex;gap:12px;padding:10px 14px;border-radius:22px;
   background:rgba(3,4,26,.45);border:1px solid rgba(220,228,255,.16);
   backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
@@ -345,11 +351,10 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .dock button{
   position:relative;width:44px;height:44px;border-radius:13px;cursor:pointer;
   border:1px solid rgba(255,255,255,.25);
-  background:linear-gradient(150deg,hsl(var(--h) 90% 70%),hsl(var(--h) 85% 45%));
   transition:transform .3s var(--liquid);
 }
 .dock button:hover{transform:translateY(-6px) scale(1.12)}
-.dock button.is-open::after{content:"";position:absolute;left:50%;bottom:-7px;translate:-50% 0;width:4px;height:4px;border-radius:50%;background:var(--white)}
+.dock button.is-open::after{content:"";position:absolute;left:50%;bottom:-7px;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--white)}
 
 /* Fiche technique */
 .specs{max-width:1180px;margin:0 auto;border-top:1px solid var(--line)}
@@ -358,8 +363,8 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .specs dd{color:var(--muted)}
 
 /* Avancement */
-.road{list-style:none;max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;row-gap:44px;counter-reset:step}
-.road li{position:relative;padding:34px 24px 0 0;border-top:2px solid var(--line);counter-increment:step}
+.road{list-style:none;max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;row-gap:44px}
+.road li{position:relative;padding:34px 24px 0 0;border-top:2px solid var(--line)}
 .road li::before{
   content:"";position:absolute;top:-7px;left:0;width:12px;height:12px;border-radius:50%;
   background:var(--night);border:2px solid rgba(220,228,255,.35);
@@ -385,7 +390,7 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 @media (max-width:960px){
   .top-nav{display:none}
   .top .btn{margin-left:auto}
-  .hero{grid-template-columns:1fr;padding-top:110px;text-align:left}
+  .hero{grid-template-columns:1fr;padding-top:110px}
   .band-head{grid-template-columns:1fr;gap:16px}
   .soma-band{grid-template-columns:1fr}
   .soma-visual{max-width:360px}
@@ -417,11 +422,10 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .chat-form button:disabled{opacity:.5;cursor:default}
 
 /* fonctions du Dot */
-.feats{max-width:1180px;margin:40px auto 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 40px}
+.feats{max-width:1180px;margin:40px auto 0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 40px}
 .feats li{color:var(--muted);padding-left:18px;position:relative}
 .feats li::before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.6}
 .feats b{color:var(--white);font-weight:500}
-.note a,.foot a{color:inherit}
 .glass-band{padding-bottom:0}
 
 /* photos sur de vrais appareils */
@@ -430,18 +434,21 @@ h3{font-size:1.05rem;font-weight:400;letter-spacing:0}
 .dot-film figcaption{display:flex;flex-direction:column;gap:10px;font-size:1rem;line-height:1.55}
 .dot-film figcaption b{font-weight:500;color:var(--white);font-size:1.25rem}
 .dot-film figcaption span{color:var(--muted);max-width:42ch}
-@media (max-width:760px){.dot-film{grid-template-columns:minmax(0,1fr);justify-items:center;text-align:center}.dot-film video{max-width:320px}.dot-film figcaption span{margin:0 auto}}
 .gallery{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 24px;align-items:start}
-.gallery figure{margin:0}
-.gallery img{display:block;width:100%;height:auto;border-radius:24px;border:1px solid var(--line);background:#000}
+.gallery img{width:100%;height:auto;border-radius:24px;border:1px solid var(--line);background:#000}
 .gallery .g-wide img{border-radius:999px}
 .gallery .g-full{grid-column:1/-1}
 .gallery figcaption{margin-top:14px;display:flex;justify-content:space-between;gap:16px;font-size:.95rem}
 .gallery figcaption b{font-weight:500;color:var(--white)}
 .gallery figcaption span{color:var(--muted)}
-@media (max-width:760px){.gallery,.feats{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:760px){
+  .dot-film{grid-template-columns:minmax(0,1fr);justify-items:center;text-align:center}
+  .dot-film video{max-width:320px}
+  .dot-film figcaption span{margin:0 auto}
+  .gallery,.feats{grid-template-columns:minmax(0,1fr)}
+}
 
 /* Sous-partie d'une bande (AirPods dans le Dot) */
 .band-sub{margin-top:72px}
-.band-sub h3{font-size:clamp(24px,3vw,32px);font-weight:500;color:var(--white);margin:0 0 12px}
+.band-sub h3{font-size:clamp(24px,3vw,32px);font-weight:500;margin:0 0 12px}
 .soma-feats{grid-template-columns:minmax(0,1fr);margin:22px 0 26px;gap:10px}

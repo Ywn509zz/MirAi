@@ -5,18 +5,10 @@
 !/site/
 !/MirAi-DynamicDot/
 !/MirAi-Station/
-!/.github/
 
-MirAi-DynamicDot/.gradle/
-MirAi-DynamicDot/.kotlin/
-MirAi-DynamicDot/build/
-MirAi-DynamicDot/app/build/
-MirAi-DynamicDot/soma/build/
-MirAi-DynamicDot/local.properties
-MirAi-DynamicDot/install/
-MirAi-DynamicDot/demo/
+# Règles propres à chaque dossier : MirAi-DynamicDot/.gitignore et site/.gitignore
 MirAi-Station/server/build/
 MirAi-Station/mac/build/
+MirAi-Station/mac/.build/
 MirAi-Station/windows/build/
 .DS_Store
-site/.vercel/

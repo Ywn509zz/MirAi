@@ -146,10 +146,19 @@ de chaque fenêtre de SystemUI.)
 ## Compiler
 
 ```bash
-./gradlew assembleDebug
+./gradlew :app:assembleDebug
 ```
 
 L'APK sort dans `app/build/outputs/apk/debug/app-debug.apk`.
+
+Le module `soma` (l'assistant Sōma) a besoin de llama.cpp, qui n'est pas dans le dépôt. Avant
+`./gradlew :soma:assembleDebug`, le placer dans `third_party/llama.cpp` à la racine du dépôt MirAi,
+au commit `0a59041` :
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp
+git -C third_party/llama.cpp checkout 0a59041a37667478c8dd35f5b37ed264455372ef
+```
 
 ## Installer sur un téléphone
 

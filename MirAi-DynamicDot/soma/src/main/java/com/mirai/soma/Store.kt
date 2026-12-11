@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
-import java.text.Normalizer
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -63,25 +62,25 @@ class Store(c: Context) {
  * Honnête : Sōma dit ce qu'il sait faire aujourd'hui.
  */
 object Brain {
-    private fun norm(s: String) = Normalizer.normalize(s.lowercase(Locale.FRENCH), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "")
+    private fun norm(s: String) = foldAccents(s, Locale.FRENCH)
 
-    private val answers = listOf(
+    private fun now() = "Il est ${SimpleDateFormat("HH:mm", Locale.FRENCH).format(Date())}."
+
+    /** Mots-clés → réponse ; null = l'heure, calculée au moment de la question. */
+    private val answers: List<Pair<List<String>, String?>> = listOf(
         listOf("bonjour", "salut", "hello", "coucou", "yo") to "Salut ! Je suis Sōma, l'assistant de MirAi. Mon modèle n'est pas encore installé, mais je suis déjà là, au bouton latéral.",
         listOf("qui es", "c'est quoi soma", "tu es qui", "soma") to "Je suis Sōma, l'assistant intégré à MirAi. Je tourne sur le téléphone, sans internet : tes conversations restent ici.",
         listOf("station", "bureau", "ordinateur", "pc", "mac") to "Le Mode Station affiche le bureau du téléphone sur ton Mac ou ton PC, en fenêtres, en Wi‑Fi local ou par câble. Jamais par internet.",
         listOf("dot", "dynamic") to "Le Dynamic Dot, c'est le point autour de la caméra : il s'étire pour la musique, les appels, les minuteurs et Face ID.",
         listOf("verre", "liquid", "drop") to "Liquid Drop rend les volets en verre : le fond reste visible, flouté en direct.",
         listOf("donnee", "prive", "internet", "cloud") to "Rien ne quitte le téléphone : pas de serveur, pas de compte. Les conversations sont gardées ici, et tu peux les effacer depuis le menu.",
-        listOf("heure") to "Il est ${SimpleDateFormat("HH:mm", Locale.FRENCH).format(Date())}.",
+        listOf("heure") to null,
         listOf("merci") to "Avec plaisir.",
     )
 
     fun reply(q: String): String {
         val n = norm(q)
-        for ((keys, a) in answers) if (keys.any { n.contains(it) }) {
-            return if (keys.contains("heure")) "Il est ${SimpleDateFormat("HH:mm", Locale.FRENCH).format(Date())}." else a
-        }
+        for ((keys, a) in answers) if (keys.any { n.contains(it) }) return a ?: now()
         return "Je n'ai pas encore mon modèle pour répondre à ça. Il arrive bientôt : un petit modèle qui tournera directement sur le téléphone."
     }
 

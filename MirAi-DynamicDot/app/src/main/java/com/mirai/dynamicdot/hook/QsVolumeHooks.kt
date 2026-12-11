@@ -49,7 +49,8 @@ object QsVolumeHooks {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     val f = p.thisObject as? FrameLayout ?: return
                     if (icons.none { it.get() === f }) { icons.removeAll { it.get() == null }; icons += WeakReference(f) }
-                    if (!listening) { listening = true; PodsBridge.listeners += { icons.forEach { r -> r.get()?.let(::apply) } } }
+                    // l'écouteur tourne hors de l'accroche (appelé par le Dot) : une exception y ferait tomber SystemUI
+                    if (!listening) { listening = true; PodsBridge.listeners += { try { icons.forEach { r -> r.get()?.let(::apply) } } catch (_: Throwable) {} } }
                     apply(f)
                 }
             })

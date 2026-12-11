@@ -14,9 +14,10 @@ import VideoToolbox
 ///     pour redonner du détail sans halos.
 private let debugOn = ProcessInfo.processInfo.environment["STATION_DEBUG"] != nil
 
-func dbg(_ s: String) {
+/// Texte construit seulement en mode débogage (rien n'est formaté sinon).
+func dbg(_ s: @autoclosure () -> String) {
     if debugOn {
-        FileHandle.standardError.write(("[dbg] " + s + "\n").data(using: .utf8)!)
+        FileHandle.standardError.write(("[dbg] " + s() + "\n").data(using: .utf8)!)
     }
 }
 
@@ -32,16 +33,25 @@ final class Upscaler: CAOpenGLLayer {
 
     // Ressources OpenGL (créées dans le contexte de la couche)
     private var ready = false
+    private var glContext: CGLContextObj?
     private var cache: CVOpenGLTextureCache?
     private var vao: GLuint = 0
     private var upProgram: GLuint = 0, sharpProgram: GLuint = 0
+    // Emplacements des paramètres des shaders (lus une fois après l'édition des liens)
+    private var upSrc: GLint = 0, upIn: GLint = 0, upOut: GLint = 0
+    private var sharpSrc: GLint = 0, sharpOrigin: GLint = 0, sharpCon: GLint = 0
     private var fbo: GLuint = 0, fboTex: GLuint = 0
     private var fboSize = CGSize.zero
     private var current: CVOpenGLTexture?
     private var lastBuffer: CVPixelBuffer?
     // Mesures (STATION_DEBUG)
-    private var nDecoded = 0, nDrawn = 0, drawTime = 0.0, statT = CFAbsoluteTimeGetCurrent()
+    private var nDrawn = 0, drawTime = 0.0, statT = CFAbsoluteTimeGetCurrent()
     private var drawStamps: [Double] = []
+
+    /// Fenêtre visible (fil principal) : sinon on ne dessine pas, l'image en attente est gardée.
+    var onScreen = true
+
+    private var sleepObservers: [NSObjectProtocol] = []
 
     override init() {
         super.init()
@@ -49,6 +59,18 @@ final class Upscaler: CAOpenGLLayer {
         isOpaque = true                 // rien à mélanger derrière : moins de travail pour macOS
         needsDisplayOnBoundsChange = true
         backgroundColor = NSColor(red: 0.03, green: 0.02, blue: 0.08, alpha: 1).cgColor
+        // Écran du Mac en veille : l'horloge d'écran peut s'arrêter et ne plus vider la file.
+        let nc = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                self.frameLock.lock(); self.screensAsleep = true; self.queue.removeAll(); self.frameLock.unlock()
+            },
+            nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                self.frameLock.lock(); self.screensAsleep = false; self.frameLock.unlock()
+            },
+        ]
     }
     override init(layer: Any) { super.init(layer: layer) }
     required init?(coder: NSCoder) { fatalError() }
@@ -68,6 +90,10 @@ final class Upscaler: CAOpenGLLayer {
     private var delay = 0.03
     private var lastPts = -1.0
     private var link: CVDisplayLink?
+    private var screensAsleep = false           // sous frameLock
+    /// Écart maximal gardé dans la file entre la plus vieille et la plus récente image (s) :
+    /// jamais atteint en marche normale (retard ≤ 80 ms), garde-fou si l'horloge d'écran s'arrête.
+    private static let maxQueueSpan = 1.0
 
     private let sessionLock = NSLock()
     private var stopped = false
@@ -90,6 +116,7 @@ final class Upscaler: CAOpenGLLayer {
     deinit {
         if let link { CVDisplayLinkStop(link) }
         if let s = session { VTDecompressionSessionInvalidate(s) }
+        sleepObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
     /// Image reçue du téléphone (pts en µs, horloge de l'encodeur).
@@ -107,10 +134,11 @@ final class Upscaler: CAOpenGLLayer {
         let off = arrival - ptsSec
         offsets.append(off)
         if offsets.count > 150 { offsets.removeFirst(offsets.count - 150) }
-        minOffset = offsets.min() ?? off
-        // Retard visé : 90e centile des à-coups récents.
-        let jitter = offsets.map { $0 - minOffset }.sorted()
-        let p90 = jitter[min(jitter.count - 1, Int(Double(jitter.count) * 0.9))]
+        // Retard visé : 90e centile des à-coups récents. Un seul tri (soustraire une constante
+        // garde l'ordre : même valeur qu'en triant les écarts au minimum).
+        let sorted = offsets.sorted()
+        minOffset = sorted.first ?? off
+        let p90 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.9))] - minOffset
         let target = min(0.08, max(0.025, p90 + 0.006))
         delay += (target - delay) * (target > delay ? 0.3 : 0.02)   // monte vite, redescend doucement
         frameLock.unlock()
@@ -183,14 +211,19 @@ final class Upscaler: CAOpenGLLayer {
     private func decoded(_ buffer: CVPixelBuffer, pts: Double) {
         guard link != nil else { present(buffer); return }
         frameLock.lock()
-        queue.append(Frame(pts: pts, buffer: buffer))
+        if !screensAsleep {
+            queue.append(Frame(pts: pts, buffer: buffer))
+            // Garde-fou : la file ne grossit pas sans fin si personne ne la vide.
+            if let first = queue.first, pts - first.pts > Upscaler.maxQueueSpan {
+                queue.removeAll { pts - $0.pts > Upscaler.maxQueueSpan }
+            }
+        }
         frameLock.unlock()
     }
 
     /// Image à afficher maintenant : on demande un dessin (un seul en attente).
     private func present(_ buffer: CVPixelBuffer) {
         frameLock.lock()
-        nDecoded += 1
         pending = buffer
         let schedule = !drawScheduled
         drawScheduled = true
@@ -201,17 +234,14 @@ final class Upscaler: CAOpenGLLayer {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.frameLock.lock(); self.drawScheduled = false; self.frameLock.unlock()
+            // Fenêtre cachée : pas de dessin ; l'image reste en attente pour le retour.
+            guard self.onScreen else { return }
             self.setNeedsDisplay()
         }
     }
 
     /// Retard actuel du tampon (pour les statistiques).
     var bufferDelay: Double { frameLock.lock(); defer { frameLock.unlock() }; return delay }
-
-    func reset() {
-        frameLock.lock(); pending = nil; queue.removeAll(); frameLock.unlock()
-        if let s = session { VTDecompressionSessionWaitForAsynchronousFrames(s) }
-    }
 
     // MARK: Contexte OpenGL 3.2
 
@@ -225,7 +255,16 @@ final class Upscaler: CAOpenGLLayer {
         var pf: CGLPixelFormatObj?
         var n: GLint = 0
         CGLChoosePixelFormat(attrs, &pf, &n)
-        return pf!
+        if let pf { return pf }
+        // Aucun rendu 3.2 accéléré pour cet écran : format par défaut plutôt qu'un plantage.
+        FileHandle.standardError.write("[station] format OpenGL 3.2 indisponible pour cet écran\n".data(using: .utf8)!)
+        return super.copyCGLPixelFormat(forDisplayMask: mask)
+    }
+
+    /// Contexte rendu par la couche : nos objets OpenGL lui appartenaient, à recréer au prochain dessin.
+    override func releaseCGLContext(_ ctx: CGLContextObj) {
+        if ctx == glContext { ready = false; glContext = nil }
+        super.releaseCGLContext(ctx)
     }
 
     override func canDraw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
@@ -233,34 +272,40 @@ final class Upscaler: CAOpenGLLayer {
 
     override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
                        forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
-        let t0 = CFAbsoluteTimeGetCurrent()
+        // Mesures seulement en mode débogage (STATION_DEBUG).
+        let t0 = debugOn ? CFAbsoluteTimeGetCurrent() : 0
         var newFrame = false
         defer {
-            nDrawn += 1
-            drawTime += CFAbsoluteTimeGetCurrent() - t0
-            if debugOn && newFrame { drawStamps.append(t0) }
-            if debugOn && t0 - statT >= 2 {
-                var iv: [Double] = []
-                for k in 1..<max(1, drawStamps.count) { iv.append((drawStamps[k] - drawStamps[k - 1]) * 1000) }
-                let sorted = iv.sorted()
-                let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
-                dbg(String(format: "affichées %d en 2 s, intervalle p95 %.1f ms, >25 ms : %d, >40 ms : %d, dessin %.1f ms",
-                           drawStamps.count, p95, iv.filter { $0 > 25 }.count, iv.filter { $0 > 40 }.count,
-                           drawTime / Double(max(1, nDrawn)) * 1000))
-                nDecoded = 0; nDrawn = 0; drawTime = 0; statT = t0; drawStamps.removeAll()
+            if debugOn {
+                nDrawn += 1
+                drawTime += CFAbsoluteTimeGetCurrent() - t0
+                if newFrame { drawStamps.append(t0) }
+                if t0 - statT >= 2 {
+                    var iv: [Double] = []
+                    for k in 1..<max(1, drawStamps.count) { iv.append((drawStamps[k] - drawStamps[k - 1]) * 1000) }
+                    let sorted = iv.sorted()
+                    let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+                    dbg(String(format: "affichées %d en 2 s, intervalle p95 %.1f ms, >25 ms : %d, >40 ms : %d, dessin %.1f ms",
+                               drawStamps.count, p95, iv.filter { $0 > 25 }.count, iv.filter { $0 > 40 }.count,
+                               drawTime / Double(max(1, nDrawn)) * 1000))
+                    nDrawn = 0; drawTime = 0; statT = t0; drawStamps.removeAll()
+                }
             }
         }
         CGLSetCurrentContext(ctx)
         // La couche dessine dans son propre framebuffer (pas le 0) : on le garde pour l'étape finale.
         var screen: GLint = 0
         glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &screen)
-        if !ready { setup(ctx, pf) }
+        // Premier dessin, ou contexte recréé par la couche (autre écran, autre GPU) : objets à refaire.
+        if !ready || ctx != glContext { setup(ctx, pf) }
 
         frameLock.lock()
-        let buffer = pending
+        var buffer = pending
         pending = nil
         frameLock.unlock()
         newFrame = buffer != nil
+        // Contexte neuf : la dernière image est rechargée (avant la 1re image, les deux sont nil).
+        if buffer == nil && current == nil { buffer = lastBuffer }
         if let buffer { upload(buffer) }
 
         let scale = contentsScale
@@ -283,9 +328,9 @@ final class Upscaler: CAOpenGLLayer {
         glUseProgram(upProgram)
         glActiveTexture(GLenum(GL_TEXTURE0))
         glBindTexture(CVOpenGLTextureGetTarget(tex), CVOpenGLTextureGetName(tex))
-        glUniform1i(glGetUniformLocation(upProgram, "src"), 0)
-        glUniform2f(glGetUniformLocation(upProgram, "inSize"), GLfloat(inW), GLfloat(inH))
-        glUniform2f(glGetUniformLocation(upProgram, "outSize"), GLfloat(w), GLfloat(h))
+        glUniform1i(upSrc, 0)
+        glUniform2f(upIn, GLfloat(inW), GLfloat(inH))
+        glUniform2f(upOut, GLfloat(w), GLfloat(h))
         glBindVertexArray(vao)
         glDrawArrays(GLenum(GL_TRIANGLES), 0, 3)
 
@@ -294,15 +339,17 @@ final class Upscaler: CAOpenGLLayer {
         glViewport(GLint(x), GLint(y), GLsizei(w), GLsizei(h))
         glUseProgram(sharpProgram)
         glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), fboTex)
-        glUniform1i(glGetUniformLocation(sharpProgram, "src"), 0)
-        glUniform2f(glGetUniformLocation(sharpProgram, "origin"), GLfloat(x), GLfloat(y))
+        glUniform1i(sharpSrc, 0)
+        glUniform2f(sharpOrigin, GLfloat(x), GLfloat(y))
         // Plus on agrandit, plus on affûte ; à 100 % (même taille), affûtage léger seulement.
         let stops = k > 1.05 ? sharpness : max(sharpness, 1.6)
-        glUniform1f(glGetUniformLocation(sharpProgram, "con"), exp2f(-stops))
+        glUniform1f(sharpCon, exp2f(-stops))
         glDrawArrays(GLenum(GL_TRIANGLES), 0, 3)
         glFlush()
-        let err = glGetError()
-        if err != GLenum(GL_NO_ERROR) { dbg("GL erreur \(err) cible=\(CVOpenGLTextureGetTarget(tex)) fbo=\(glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER)))") }
+        if debugOn {
+            let err = glGetError()
+            if err != GLenum(GL_NO_ERROR) { dbg("GL erreur \(err) cible=\(CVOpenGLTextureGetTarget(tex)) fbo=\(glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER)))") }
+        }
     }
 
     private func upload(_ buffer: CVPixelBuffer) {
@@ -447,10 +494,20 @@ final class Upscaler: CAOpenGLLayer {
     }
 
     private func setup(_ ctx: CGLContextObj, _ pf: CGLPixelFormatObj) {
+        // Objets d'un éventuel contexte précédent : invalides ici (déjà nuls au premier appel).
+        cache = nil; current = nil
+        fbo = 0; fboTex = 0; fboSize = .zero
         CVOpenGLTextureCacheCreate(nil, nil, ctx, pf, nil, &cache)
         glGenVertexArrays(1, &vao)
         upProgram = compile(Upscaler.vertex, Upscaler.upscale)
         sharpProgram = compile(Upscaler.vertex, Upscaler.sharpen)
+        upSrc = glGetUniformLocation(upProgram, "src")
+        upIn = glGetUniformLocation(upProgram, "inSize")
+        upOut = glGetUniformLocation(upProgram, "outSize")
+        sharpSrc = glGetUniformLocation(sharpProgram, "src")
+        sharpOrigin = glGetUniformLocation(sharpProgram, "origin")
+        sharpCon = glGetUniformLocation(sharpProgram, "con")
+        glContext = ctx
         ready = true
     }
 }

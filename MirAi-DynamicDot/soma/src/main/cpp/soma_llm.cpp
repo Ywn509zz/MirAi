@@ -1,8 +1,6 @@
 // Sōma : modèle de langage sur le téléphone (llama.cpp). Repris de examples/llama.android (MIT).
 #include <android/log.h>
 #include <jni.h>
-#include <iomanip>
-#include <cmath>
 #include <string>
 #include <unistd.h>
 #include <sampling.h>
@@ -11,16 +9,6 @@
 #include "chat.h"
 #include "common.h"
 #include "llama.h"
-
-template<class T>
-static std::string join(const std::vector<T> &values, const std::string &delim) {
-    std::ostringstream str;
-    for (size_t i = 0; i < values.size(); i++) {
-        str << values[i];
-        if (i < values.size() - 1) { str << delim; }
-    }
-    return str.str();
-}
 
 /**
  * LLama resources: context, model, batch and sampler
@@ -111,142 +99,26 @@ static common_sampler *new_sampler(float temp) {
     return common_sampler_init(g_model, sparams);
 }
 
+// Une exception C++ ne doit jamais sortir d'une fonction JNI (std::terminate : l'app se fermerait).
+// Les fonctions ci-dessous l'attrapent et renvoient un code d'erreur : Kotlin répond alors sans le modèle.
+#define SOMA_CATCH_ALL                                                   \
+    catch (const std::exception &e) { LOGe("%s: %s", __func__, e.what()); } \
+    catch (...) { LOGe("%s: erreur inconnue", __func__); }
+
 extern "C"
 JNIEXPORT jint JNICALL
 Java_com_mirai_soma_Llm_prepare(JNIEnv * /*env*/, jobject /*unused*/) {
-    auto *context = init_context(g_model);
-    if (!context) { return 1; }
-    g_context = context;
-    g_batch = common_batch(context);
-    g_chat_templates = common_chat_templates_init(g_model, "");
-    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
-    return 0;
+    try {
+        auto *context = init_context(g_model);
+        if (!context) { return 1; }
+        g_context = context;
+        g_batch = common_batch(context);
+        g_chat_templates = common_chat_templates_init(g_model, "");
+        g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
+        return g_sampler ? 0 : 1;
+    } SOMA_CATCH_ALL
+    return 1;
 }
-
-static std::string get_backend() {
-    std::vector<std::string> backends;
-    for (size_t i = 0; i < ggml_backend_reg_count(); i++) {
-        auto *reg = ggml_backend_reg_get(i);
-        std::string name = ggml_backend_reg_name(reg);
-        if (name != "CPU") {
-            backends.push_back(ggml_backend_reg_name(reg));
-        }
-    }
-    return backends.empty() ? "CPU" : join(backends, ",");
-}
-
-extern "C"
-JNIEXPORT jstring JNICALL
-Java_com_mirai_soma_Llm_systemInfo(JNIEnv *env, jobject /*unused*/) {
-    return env->NewStringUTF(llama_print_system_info());
-}
-
-extern "C"
-JNIEXPORT jstring JNICALL
-Java_com_mirai_soma_Llm_benchModel(JNIEnv *env, jobject /*unused*/, jint pp, jint tg,
-                                                      jint pl, jint nr) {
-    auto *context = init_context(g_model, pp);
-    if (!context) {
-        const auto *const err_msg = "Fail to init_context! Bench aborted.";
-        LOGe(err_msg);
-        return env->NewStringUTF(err_msg);
-    }
-
-    auto pp_avg = 0.0;
-    auto tg_avg = 0.0;
-    auto pp_std = 0.0;
-    auto tg_std = 0.0;
-
-    const uint32_t n_ctx = llama_n_ctx(context);
-    LOGi("n_ctx = %d", n_ctx);
-
-    int i, j;
-    int nri;
-    for (nri = 0; nri < nr; nri++) {
-        LOGi("Benchmark prompt processing (pp = %d)", pp);
-
-        common_batch batch(context);
-
-        const int n_tokens = pp;
-        for (i = 0; i < n_tokens; i++) {
-            batch.add(0, i, 0, false);
-        }
-
-        batch.set_output(batch.size() - 1, true);
-        llama_memory_clear(llama_get_memory(context), false);
-
-        const auto t_pp_start = ggml_time_us();
-        if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
-            LOGe("llama_decode() failed during prompt processing");
-        }
-        const auto t_pp_end = ggml_time_us();
-
-        // bench text generation
-
-        LOGi("Benchmark text generation (tg = %d)", tg);
-
-        llama_memory_clear(llama_get_memory(context), false);
-        const auto t_tg_start = ggml_time_us();
-        for (i = 0; i < tg; i++) {
-            batch.clear();
-            for (j = 0; j < pl; j++) {
-                batch.add(0, i, j, true);
-            }
-
-            if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
-                LOGe("llama_decode() failed during text generation");
-            }
-        }
-        const auto t_tg_end = ggml_time_us();
-
-        llama_memory_clear(llama_get_memory(context), false);
-
-        const auto t_pp = double(t_pp_end - t_pp_start) / 1000000.0;
-        const auto t_tg = double(t_tg_end - t_tg_start) / 1000000.0;
-
-        const auto speed_pp = double(pp) / t_pp;
-        const auto speed_tg = double(pl * tg) / t_tg;
-
-        pp_avg += speed_pp;
-        tg_avg += speed_tg;
-
-        pp_std += speed_pp * speed_pp;
-        tg_std += speed_tg * speed_tg;
-
-        LOGi("pp %f t/s, tg %f t/s", speed_pp, speed_tg);
-    }
-
-    llama_free(context);
-
-    pp_avg /= double(nr);
-    tg_avg /= double(nr);
-
-    if (nr > 1) {
-        pp_std = sqrt(pp_std / double(nr - 1) - pp_avg * pp_avg * double(nr) / double(nr - 1));
-        tg_std = sqrt(tg_std / double(nr - 1) - tg_avg * tg_avg * double(nr) / double(nr - 1));
-    } else {
-        pp_std = 0;
-        tg_std = 0;
-    }
-
-    char model_desc[128];
-    llama_model_desc(g_model, model_desc, sizeof(model_desc));
-
-    const auto model_size = double(llama_model_size(g_model)) / 1024.0 / 1024.0 / 1024.0;
-    const auto model_n_params = double(llama_model_n_params(g_model)) / 1e9;
-
-    const auto backend = get_backend();
-    std::stringstream result;
-    result << std::setprecision(3);
-    result << "| model | size | params | backend | test | t/s |\n";
-    result << "| --- | --- | --- | --- | --- | --- |\n";
-    result << "| " << model_desc << " | " << model_size << "GiB | " << model_n_params << "B | "
-           << backend << " | pp " << pp << " | " << pp_avg << " ± " << pp_std << " |\n";
-    result << "| " << model_desc << " | " << model_size << "GiB | " << model_n_params << "B | "
-           << backend << " | tg " << tg << " | " << tg_avg << " ± " << tg_std << " |\n";
-    return env->NewStringUTF(result.str().c_str());
-}
-
 
 /**
  * Completion loop's long-term states:
@@ -278,13 +150,14 @@ static void reset_long_term_states(const bool clear_kv_cache = true) {
  * - take half of the last (system_prompt_position - system_prompt_position) tokens
  * - recompute the logits in batches
  */
-static void shift_context() {
+static int shift_context() {
     const int n_discard = (current_position - system_prompt_position) / 2;
     LOGi("%s: Discarding %d tokens", __func__, n_discard);
     llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position, system_prompt_position + n_discard);
     llama_memory_seq_add(llama_get_memory(g_context), 0, system_prompt_position + n_discard, current_position, -n_discard);
     current_position -= n_discard;
     LOGi("%s: Context shifting done! Current position: %d", __func__, current_position);
+    return n_discard;
 }
 
 static std::string chat_add_and_format(const std::string &role, const std::string &content) {
@@ -294,7 +167,8 @@ static std::string chat_add_and_format(const std::string &role, const std::strin
     auto formatted = common_chat_format_single(
             g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ false);
     chat_msgs.push_back(new_msg);
-    LOGi("%s: Formatted and added %s message: \n%s\n", __func__, role.c_str(), formatted.c_str());
+    // contenu de la conversation : jamais dans logcat en Release (LOGd est vide avec NDEBUG)
+    LOGd("%s: Formatted and added %s message: \n%s\n", __func__, role.c_str(), formatted.c_str());
     return formatted;
 }
 
@@ -322,21 +196,23 @@ static int decode_tokens_in_batches(
         const bool compute_last_logit = false) {
     // Process tokens in batches using the global batch
     LOGd("%s: Decode %d tokens starting at position %d", __func__, (int) tokens.size(), start_pos);
+    // positions de départ, recalées après un décalage du contexte (le cache KV exige Y = X + 1)
+    llama_pos pos0 = start_pos;
     for (int i = 0; i < (int) tokens.size(); i += BATCH_SIZE) {
         const int cur_batch_size = std::min((int) tokens.size() - i, BATCH_SIZE);
         batch.clear();
         LOGv("%s: Preparing a batch size of %d starting at: %d", __func__, cur_batch_size, i);
 
         // Shift context if current batch cannot fit into the context
-        if (start_pos + i + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        if (pos0 + i + cur_batch_size >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
             LOGw("%s: Current batch won't fit into context! Shifting...", __func__);
-            shift_context();
+            pos0 -= shift_context();
         }
 
         // Add tokens to the batch with proper positions
         for (int j = 0; j < cur_batch_size; j++) {
             const llama_token token_id = tokens[i + j];
-            const llama_pos position = start_pos + i + j;
+            const llama_pos position = pos0 + i + j;
             const bool want_logit = compute_last_logit && (i + j == tokens.size() - 1);
             batch.add(token_id, position, 0, want_logit);
         }
@@ -362,42 +238,48 @@ Java_com_mirai_soma_Llm_processSystemPrompt(
     reset_long_term_states();
     reset_short_term_states();
 
-    // Obtain system prompt from JEnv
-    const auto *system_prompt = env->GetStringUTFChars(jsystem_prompt, nullptr);
-    LOGd("%s: System prompt received: \n%s", __func__, system_prompt);
-    std::string formatted_system_prompt(system_prompt);
+    // Obtain system prompt from JEnv (copié tout de suite : rien à libérer si une exception survient)
+    const auto *chars = env->GetStringUTFChars(jsystem_prompt, nullptr);
+    if (!chars) { return 3; }
+    const std::string system_prompt(chars);
+    env->ReleaseStringUTFChars(jsystem_prompt, chars);
+    LOGd("%s: System prompt received: \n%s", __func__, system_prompt.c_str());
 
-    // Format system prompt if applicable
-    const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
-    if (has_chat_template) {
-        formatted_system_prompt = chat_add_and_format(ROLE_SYSTEM, system_prompt);
-    }
-    env->ReleaseStringUTFChars(jsystem_prompt, system_prompt);
+    try {
+        std::string formatted_system_prompt(system_prompt);
 
-    // Tokenize system prompt
-    const auto system_tokens = common_tokenize(g_context, formatted_system_prompt,
-                                               has_chat_template, has_chat_template);
-    for (auto id: system_tokens) {
-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
-    }
+        // Format system prompt if applicable
+        const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
+        if (has_chat_template) {
+            formatted_system_prompt = chat_add_and_format(ROLE_SYSTEM, system_prompt);
+        }
 
-    // Handle context overflow
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
-    if ((int) system_tokens.size() > max_batch_size) {
-        LOGe("%s: System prompt too long for context! %d tokens, max: %d",
-             __func__, (int) system_tokens.size(), max_batch_size);
-        return 1;
-    }
+        // Tokenize system prompt
+        const auto system_tokens = common_tokenize(g_context, formatted_system_prompt,
+                                                   has_chat_template, has_chat_template);
+        for (auto id: system_tokens) {
+            LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
+        }
 
-    // Decode system tokens in batches
-    if (decode_tokens_in_batches(g_context, g_batch, system_tokens, current_position)) {
-        LOGe("%s: llama_decode() failed!", __func__);
-        return 2;
-    }
+        // Handle context overflow
+        const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+        if ((int) system_tokens.size() > max_batch_size) {
+            LOGe("%s: System prompt too long for context! %d tokens, max: %d",
+                 __func__, (int) system_tokens.size(), max_batch_size);
+            return 1;
+        }
 
-    // Update position
-    system_prompt_position = current_position = (int) system_tokens.size();
-    return 0;
+        // Decode system tokens in batches
+        if (decode_tokens_in_batches(g_context, g_batch, system_tokens, current_position)) {
+            LOGe("%s: llama_decode() failed!", __func__);
+            return 2;
+        }
+
+        // Update position
+        system_prompt_position = current_position = (int) system_tokens.size();
+        return 0;
+    } SOMA_CATCH_ALL
+    return 3;
 }
 
 extern "C"
@@ -411,43 +293,49 @@ Java_com_mirai_soma_Llm_processUserPrompt(
     // Reset short-term states
     reset_short_term_states();
 
-    // Obtain and tokenize user prompt
-    const auto *const user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
-    LOGd("%s: User prompt received: \n%s", __func__, user_prompt);
-    std::string formatted_user_prompt(user_prompt);
+    // Obtain and tokenize user prompt (copié tout de suite : rien à libérer si une exception survient)
+    const auto *chars = env->GetStringUTFChars(juser_prompt, nullptr);
+    if (!chars) { return 3; }
+    const std::string user_prompt(chars);
+    env->ReleaseStringUTFChars(juser_prompt, chars);
+    LOGd("%s: User prompt received: \n%s", __func__, user_prompt.c_str());
 
-    // Format user prompt if applicable
-    const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
-    if (has_chat_template) {
-        formatted_user_prompt = chat_add_and_format(ROLE_USER, user_prompt);
-    }
-    env->ReleaseStringUTFChars(juser_prompt, user_prompt);
+    try {
+        std::string formatted_user_prompt(user_prompt);
 
-    // Decode formatted user prompts
-    auto user_tokens = common_tokenize(g_context, formatted_user_prompt, has_chat_template, has_chat_template);
-    for (auto id: user_tokens) {
-        LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
-    }
+        // Format user prompt if applicable
+        const bool has_chat_template = common_chat_templates_was_explicit(g_chat_templates.get());
+        if (has_chat_template) {
+            formatted_user_prompt = chat_add_and_format(ROLE_USER, user_prompt);
+        }
 
-    // Ensure user prompt doesn't exceed the context size by truncating if necessary.
-    const int user_prompt_size = (int) user_tokens.size();
-    const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
-    if (user_prompt_size > max_batch_size) {
-        const int skipped_tokens = user_prompt_size - max_batch_size;
-        user_tokens.resize(max_batch_size);
-        LOGw("%s: User prompt too long! Skipped %d tokens!", __func__, skipped_tokens);
-    }
+        // Decode formatted user prompts
+        auto user_tokens = common_tokenize(g_context, formatted_user_prompt, has_chat_template, has_chat_template);
+        for (auto id: user_tokens) {
+            LOGv("token: `%s`\t -> `%d`", common_token_to_piece(g_context, id).c_str(), id);
+        }
 
-    // Decode user tokens in batches
-    if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
-        LOGe("%s: llama_decode() failed!", __func__);
-        return 2;
-    }
+        // Ensure user prompt doesn't exceed the context size by truncating if necessary.
+        const int user_prompt_size = (int) user_tokens.size();
+        const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+        if (user_prompt_size > max_batch_size) {
+            const int skipped_tokens = user_prompt_size - max_batch_size;
+            user_tokens.resize(max_batch_size);
+            LOGw("%s: User prompt too long! Skipped %d tokens!", __func__, skipped_tokens);
+        }
 
-    // Update position
-    current_position += user_prompt_size;
-    stop_generation_position = current_position + user_prompt_size + n_predict;
-    return 0;
+        // Decode user tokens in batches
+        if (decode_tokens_in_batches(g_context, g_batch, user_tokens, current_position, true)) {
+            LOGe("%s: llama_decode() failed!", __func__);
+            return 2;
+        }
+
+        // Update position (jetons réellement décodés, après une éventuelle troncature)
+        current_position += (int) user_tokens.size();
+        stop_generation_position = current_position + user_prompt_size + n_predict;
+        return 0;
+    } SOMA_CATCH_ALL
+    return 3;
 }
 
 static bool is_valid_utf8(const char *string) {
@@ -490,60 +378,64 @@ Java_com_mirai_soma_Llm_generateNextToken(
         JNIEnv *env,
         jobject /*unused*/
 ) {
-    // Infinite text generation via context shifting
-    if (current_position >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
-        LOGw("%s: Context full! Shifting...", __func__);
-        shift_context();
-    }
+    try {
+        // Infinite text generation via context shifting
+        if (current_position >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+            LOGw("%s: Context full! Shifting...", __func__);
+            shift_context();
+        }
 
-    // Stop if reaching the marked position
-    if (current_position >= stop_generation_position) {
-        LOGw("%s: STOP: hitting stop position: %d", __func__, stop_generation_position);
-        return nullptr;
-    }
+        // Stop if reaching the marked position
+        if (current_position >= stop_generation_position) {
+            LOGw("%s: STOP: hitting stop position: %d", __func__, stop_generation_position);
+            return nullptr;
+        }
 
-    // Sample next token
-    const auto new_token_id = common_sampler_sample(g_sampler, g_context, -1);
-    common_sampler_accept(g_sampler, new_token_id, true);
+        // Sample next token
+        const auto new_token_id = common_sampler_sample(g_sampler, g_context, -1);
+        common_sampler_accept(g_sampler, new_token_id, true);
 
-    // Populate the batch with new token, then decode
-    g_batch.clear();
-    g_batch.add(new_token_id, current_position, 0, true);
-    if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
-        LOGe("%s: llama_decode() failed for generated token", __func__);
-        return nullptr;
-    }
+        // Populate the batch with new token, then decode
+        g_batch.clear();
+        g_batch.add(new_token_id, current_position, 0, true);
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            LOGe("%s: llama_decode() failed for generated token", __func__);
+            return nullptr;
+        }
 
-    // Update position
-    current_position++;
+        // Update position
+        current_position++;
 
-    // Stop if next token is EOG
-    if (llama_vocab_is_eog(llama_model_get_vocab(g_model), new_token_id)) {
-        LOGd("id: %d,\tIS EOG!\nSTOP.", new_token_id);
-        chat_add_and_format(ROLE_ASSISTANT, assistant_ss.str());
-        return nullptr;
-    }
+        // Stop if next token is EOG
+        if (llama_vocab_is_eog(llama_model_get_vocab(g_model), new_token_id)) {
+            LOGd("id: %d,\tIS EOG!\nSTOP.", new_token_id);
+            chat_add_and_format(ROLE_ASSISTANT, assistant_ss.str());
+            return nullptr;
+        }
 
-    // If not EOG, convert to text
-    auto new_token_chars = common_token_to_piece(g_context, new_token_id);
-    cached_token_chars += new_token_chars;
+        // If not EOG, convert to text
+        auto new_token_chars = common_token_to_piece(g_context, new_token_id);
+        cached_token_chars += new_token_chars;
 
-    // Create and return a valid UTF-8 Java string
-    jstring result = nullptr;
-    if (is_valid_utf8(cached_token_chars.c_str())) {
-        result = env->NewStringUTF(cached_token_chars.c_str());
-        LOGv("id: %d,\tcached: `%s`,\tnew: `%s`", new_token_id, cached_token_chars.c_str(), new_token_chars.c_str());
+        // Create and return a valid UTF-8 Java string
+        jstring result = nullptr;
+        if (is_valid_utf8(cached_token_chars.c_str())) {
+            result = env->NewStringUTF(cached_token_chars.c_str());
+            LOGv("id: %d,\tcached: `%s`,\tnew: `%s`", new_token_id, cached_token_chars.c_str(), new_token_chars.c_str());
 
-        assistant_ss << cached_token_chars;
-        cached_token_chars.clear();
-    } else {
-        LOGv("id: %d,\tappend to cache", new_token_id);
-        result = env->NewStringUTF("");
-    }
-    return result;
+            assistant_ss << cached_token_chars;
+            cached_token_chars.clear();
+        } else {
+            LOGv("id: %d,\tappend to cache", new_token_id);
+            result = env->NewStringUTF("");
+        }
+        return result;
+    } SOMA_CATCH_ALL
+    return nullptr;  // fin de la réponse, comme une génération qui s'arrête
 }
 
 
+// Libère le modèle (appelée si prepare() échoue après un load() réussi). Sûre avec des pointeurs nuls.
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_mirai_soma_Llm_unload(JNIEnv * /*unused*/, jobject /*unused*/) {
@@ -553,14 +445,11 @@ Java_com_mirai_soma_Llm_unload(JNIEnv * /*unused*/, jobject /*unused*/) {
 
     // Free up resources
     common_sampler_free(g_sampler);
+    g_sampler = nullptr;
     g_chat_templates.reset();
     g_batch = common_batch();
     llama_free(g_context);
+    g_context = nullptr;
     llama_model_free(g_model);
-}
-
-extern "C"
-JNIEXPORT void JNICALL
-Java_com_mirai_soma_Llm_shutdown(JNIEnv *, jobject /*unused*/) {
-    llama_backend_free();
+    g_model = nullptr;
 }

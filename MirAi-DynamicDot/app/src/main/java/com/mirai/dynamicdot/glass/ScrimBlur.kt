@@ -28,11 +28,16 @@ object ScrimBlur {
     private val dim = Paint().apply { color = 0x38000000 }
     private val loc = IntArray(2)
     private val dst = RectF()
+    private val screen = Rect()
 
-    // 30 captures/s, livrées telles quelles (texture GPU) : le flou se fait au dessin, sur le GPU
-    private val grabber = BackdropGrabber(scale = 0.08f, frameMs = 33L) { bmp, r ->
-        bitmap = bmp; shot.set(r); view.get()?.invalidate()
-        SystemGlass.onScrim(bmp, Rect(r))
+    // 30 captures/s, livrées telles quelles (texture GPU) : le flou se fait au dessin, sur le GPU.
+    // Créée au premier dessin du voile : One UI (flou natif) n'en a jamais besoin, et n'a donc pas de fil en trop.
+    private val grabber by lazy {
+        BackdropGrabber(scale = 0.08f, frameMs = 33L) { bmp, r ->
+            bitmap = bmp; shot.set(r); view.get()?.invalidate()
+            // shot vient de recevoir les mêmes valeurs que r : inutile d'allouer une copie à chaque capture
+            SystemGlass.onScrim(bmp, shot)
+        }
     }
     private val node = android.graphics.RenderNode("MiraiScrim")
     private var nodeBlur = -1f
@@ -82,17 +87,21 @@ object ScrimBlur {
         return b to shot
     }
 
-    fun draw(c: Canvas, v: View, alpha: Float) {
-        if (alpha <= 0.01f || v.width == 0 || Dbg.on("debug.mirai.noscrim")) return
+    /**
+     * Dessine le fond flouté à la place du voile. false : le voile d'origine doit se dessiner (rendu logiciel :
+     * la capture est une image matérielle qu'il ne sait pas dessiner ; avant, l'exception produisait ce même repli).
+     */
+    fun draw(c: Canvas, v: View, alpha: Float): Boolean {
+        if (alpha <= 0.01f || v.width == 0 || Dbg.on("debug.mirai.noscrim")) return true
         lastDraw = SystemClock.uptimeMillis()
         if (kotlin.math.abs(alpha - lastAlpha) > 0.002f) { lastAlpha = alpha; lastMove = lastDraw; main.removeCallbacks(settle); main.postDelayed(settle, 260) }
         if (view.get() !== v) view = WeakReference(v)
         val root = v.rootView
         root.getLocationOnScreen(loc)
-        val screen = Rect(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
+        screen.set(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
         grabber.start(root, screen)
         main.removeCallbacks(watchdog); main.postDelayed(watchdog, 400)
-        val bmp = bitmap ?: return
+        val bmp = bitmap ?: return true
         v.getLocationOnScreen(loc)
         dst.set((shot.left - loc[0]).toFloat(), (shot.top - loc[1]).toFloat(), (shot.right - loc[0]).toFloat(), (shot.bottom - loc[1]).toFloat())
         val a = (alpha * 255).toInt().coerceIn(0, 255)
@@ -105,8 +114,9 @@ object ScrimBlur {
             val rc = node.beginRecording(v.width, v.height)
             try { rc.drawBitmap(bmp, null, dst, paint) } finally { node.endRecording() }
             c.drawRenderNode(node)
-        } else c.drawBitmap(bmp, null, dst, paint)
+        } else return false
         dim.alpha = (0x38 * alpha).toInt()
         c.drawRect(0f, 0f, v.width.toFloat(), v.height.toFloat(), dim)
+        return true
     }
 }

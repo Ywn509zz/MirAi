@@ -634,7 +634,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0)) {
-        HWND pw = FindWindowW(L"MirAiPair", nullptr);
+        HWND pw = PairWindow();   // sans chercher parmi toutes les fenêtres à chaque message
         if (pw && IsDialogMessageW(pw, &m)) continue;   // Tab et Entrée dans la fenêtre d'association
         TranslateMessage(&m);
         DispatchMessageW(&m);

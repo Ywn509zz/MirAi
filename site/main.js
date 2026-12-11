@@ -10,27 +10,27 @@ function tick() {
   clocks.forEach(c => c && (c.textContent = t));
 }
 tick();
-setInterval(tick, 10_000);
+setInterval(tick, 10000);
 
 /* ---------- Dynamic Dot ---------- */
-const dots = document.querySelectorAll("[data-dot]");
 const heroDot = document.querySelector(".screen [data-dot]");
 const bigDot = document.querySelector(".dot-big");
 
 let timerLeft = 299;
+const timers = document.querySelectorAll("[data-timer]");
 setInterval(() => {
   timerLeft = timerLeft > 0 ? timerLeft - 1 : 299;
   const txt = Math.floor(timerLeft / 60).toString().padStart(2, "0") + ":" + String(timerLeft % 60).padStart(2, "0");
-  document.querySelectorAll("[data-timer]").forEach(el => (el.textContent = txt));
+  timers.forEach(el => (el.textContent = txt));
 }, 1000);
 
 const chips = document.querySelectorAll(".chips button");
-chips.forEach(btn => {
-  btn.addEventListener("click", () => {
-    bigDot.dataset.state = btn.dataset.set;
-    chips.forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
-  });
-});
+// Le grand Dot prend l'état demandé, et la puce correspondante s'allume
+function showOnBigDot(state) {
+  bigDot.dataset.state = state;
+  chips.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.set === state)));
+}
+chips.forEach(btn => btn.addEventListener("click", () => showOnBigDot(btn.dataset.set)));
 
 // Dans le téléphone : un toucher fait défiler les états
 const cycle = ["idle", "music", "call", "timer", "soma"];
@@ -83,6 +83,14 @@ unlock.addEventListener("pointerup", () => {
   startY = null;
   if (shouldOpen) setOpen(true);
   else lockView.style.transform = "";
+});
+// Geste annulé par le système (bord de l'écran, volet…) : l'écran revient en place
+unlock.addEventListener("pointercancel", () => {
+  if (startY === null) return;
+  startY = null;
+  lockView.style.transition = "";
+  lockView.style.opacity = "";
+  lockView.style.transform = "";
 });
 unlock.addEventListener("keydown", e => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(true); }
@@ -157,8 +165,7 @@ function ask(q) {
   addMsg(q, "me");
   const typing = addMsg("…", "soma typing");
   orb.classList.add("is-thinking");
-  bigDot.dataset.state = "soma";
-  chips.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.set === "soma")));
+  showOnBigDot("soma");
   setTimeout(() => {
     typing.remove();
     addMsg(answerFor(q), "soma");
@@ -262,3 +269,12 @@ desk.querySelectorAll(".store button").forEach(b =>
 
 front(document.getElementById("w-notes"));
 syncDock();
+
+/* ---------- Animations en boucle : en pause hors de l'écran ---------- */
+// Invisibles hors de l'écran, elles reprennent un peu avant d'y revenir (marge de 200 px)
+if ("IntersectionObserver" in window) {
+  const io = new IntersectionObserver(entries => {
+    entries.forEach(e => e.target.classList.toggle("is-offscreen", !e.isIntersecting));
+  }, { rootMargin: "200px 0px" });
+  document.querySelectorAll(".hero, .dot-stage").forEach(el => io.observe(el));
+}

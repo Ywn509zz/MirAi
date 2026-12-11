@@ -41,7 +41,8 @@ final class Adb {
         p.standardOutput = pipe
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
-        try? p.run()
+        // Lancement raté : le bout écriture du tube resterait ouvert ici et la lecture bloquerait.
+        guard (try? p.run()) != nil else { return "" }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return String(decoding: data, as: UTF8.self)
@@ -123,7 +124,10 @@ final class Adb {
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
         pipe.fileHandleForReading.readabilityHandler = { h in
-            let s = String(decoding: h.availableData, as: UTF8.self)
+            let data = h.availableData
+            // Fin du flux (serveur arrêté) : sinon le gestionnaire est rappelé en boucle à vide.
+            if data.isEmpty { h.readabilityHandler = nil; return }
+            let s = String(decoding: data, as: UTF8.self)
             for line in s.split(separator: "\n") { onLog(String(line)) }
         }
         try p.run()

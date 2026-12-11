@@ -22,6 +22,9 @@
 */
 
 #include <android/log.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -30,7 +33,6 @@
 #include <sys/stat.h>
 #include <elf.h>
 #include <atomic>
-#include <jni.h>
 #include <sys/system_properties.h>
 
 #include "l2c_fcr_hook.h"
@@ -51,13 +53,10 @@ static tBTA_STATUS (*original_BTA_DmSetLocalDiRecord)(tSDP_DI_RECORD *, uint32_t
 
 static std::atomic<bool> enableSdpHook(true);
 
+// Appelée à chaque ouverture de canal L2CAP : pas de journal ici (trop fréquent).
 uint8_t fake_l2c_fcr_chk_chan_modes(void *p_ccb) {
-    LOGI("fake_l2c_fcr_chk_chan_modes called");
-    uint8_t orig = 0;
     if (original_l2c_fcr_chk_chan_modes)
-        orig = original_l2c_fcr_chk_chan_modes(p_ccb);
-
-    LOGI("fake_l2c_fcr_chk_chan_modes: orig = %d, returning 1", orig);
+        original_l2c_fcr_chk_chan_modes(p_ccb);
     return 1;
 }
 
@@ -130,170 +129,158 @@ static bool decompressXZ(const uint8_t *input, size_t input_size, std::vector<ui
     return true;
 }
 
-static bool getLibraryPath(const char *name, std::string &out) {
-    LOGI("getLibraryPath called with name: %s", name);
+/*
+ * Chemin et adresse de chargement d'une bibliothèque, en un seul passage dans /proc/self/maps.
+ * Comme avant : la base vient de la première ligne qui la mentionne (le segment de début),
+ * le chemin de la première de ces lignes qui contient un « / ».
+ */
+static bool findModule(const char *name, std::string &path, uintptr_t &base) {
+    LOGI("findModule called with name: %s", name);
 
     FILE *fp = fopen("/proc/self/maps", "r");
     if (!fp) {
-        LOGE("getLibraryPath: fopen failed");
+        LOGE("findModule: fopen failed");
         return false;
     }
 
     char line[1024];
+    bool havePath = false, haveBase = false;
 
-    LOGI("getLibraryPath: scanning /proc/self/maps");
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, name)) {
-            LOGI("getLibraryPath: found line containing %s", name);
-            char *path = strchr(line, '/');
-            if (path) {
-                out = path;
-                out.erase(out.find('\n'));
-                LOGI("getLibraryPath: path found: %s", out.c_str());
-                fclose(fp);
-                return true;
+    while ((!havePath || !haveBase) && fgets(line, sizeof(line), fp)) {
+        if (!strstr(line, name)) continue;
+        if (!haveBase) {
+            base = strtoull(line, nullptr, 16);
+            haveBase = true;
+        }
+        if (!havePath) {
+            if (char *p = strchr(line, '/')) {
+                path = p;
+                // ligne coupée par fgets (sans fin de ligne) : pas d'exception, on garde tout
+                if (auto nl = path.find('\n'); nl != std::string::npos) path.erase(nl);
+                havePath = true;
             }
         }
     }
 
     fclose(fp);
-    LOGI("getLibraryPath: failed to find path for %s", name);
-    return false;
+    if (havePath)
+        LOGI("findModule: %s at 0x%lx", path.c_str(), (unsigned long) base);
+    else
+        LOGI("findModule: failed to find path for %s", name);
+    return havePath;
 }
 
-static uintptr_t getModuleBase(const char *name) {
-    LOGI("getModuleBase called with name: %s", name);
+/*
+ * ELF 64 bits lu en mémoire, avec ses tables vérifiées contre la taille du tampon :
+ * un fichier inattendu (32 bits, tronqué, format changé) donne « pas de hook » au lieu
+ * d'une lecture hors du tampon dans le processus Bluetooth.
+ */
+struct ElfView {
+    const uint8_t *data = nullptr;
+    size_t size = 0;
+    const Elf64_Shdr *sh = nullptr;
+    size_t shnum = 0;
+    const char *shstr = nullptr;
+    size_t shstrSize = 0;
+};
 
-    FILE *fp = fopen("/proc/self/maps", "r");
-    if (!fp) {
-        LOGE("getModuleBase: fopen failed");
-        return 0;
-    }
-
-    char line[1024];
-    uintptr_t base = 0;
-
-    LOGI("getModuleBase: scanning /proc/self/maps");
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, name)) {
-            base = strtoull(line, nullptr, 16);
-            LOGI("getModuleBase: found base at 0x%lx", base);
-            break;
-        }
-    }
-
-    fclose(fp);
-    LOGI("getModuleBase: failed to find base for %s", name);
-    return base;
+static bool inBounds(const ElfView &e, const Elf64_Shdr &s) {
+    return s.sh_offset <= e.size && s.sh_size <= e.size - s.sh_offset;
 }
 
-static uint64_t
-findSymbolOffsetDynsym(const std::vector<uint8_t> &elf, const char *symbol_substring) {
-
-    LOGI("findSymbolOffsetDynsym called with %s", symbol_substring);
-
-    auto *eh = reinterpret_cast<const Elf64_Ehdr *>(elf.data());
-    auto *shdr = reinterpret_cast<const Elf64_Shdr *>(
-            elf.data() + eh->e_shoff);
-
-    const char *shstr = reinterpret_cast<const char *>(
-            elf.data() + shdr[eh->e_shstrndx].sh_offset);
-
-    const Elf64_Shdr *dynsym = nullptr;
-    const Elf64_Shdr *dynstr = nullptr;
-
-    for (int i = 0; i < eh->e_shnum; ++i) {
-        const char *secname = shstr + shdr[i].sh_name;
-
-        if (!strcmp(secname, ".dynsym"))
-            dynsym = &shdr[i];
-        if (!strcmp(secname, ".dynstr"))
-            dynstr = &shdr[i];
-    }
-
-    if (!dynsym || !dynstr) {
-        LOGE("findSymbolOffsetDynsym: dynsym or dynstr not found");
-        return 0;
-    }
-
-    auto *symbols = reinterpret_cast<const Elf64_Sym *>(
-            elf.data() + dynsym->sh_offset);
-
-    const char *strings = reinterpret_cast<const char *>(
-            elf.data() + dynstr->sh_offset);
-
-    size_t count = dynsym->sh_size / sizeof(Elf64_Sym);
-
-    LOGI("findSymbolOffsetDynsym: scanning %zu symbols", count);
-
-    for (size_t i = 0; i < count; ++i) {
-        const char *name = strings + symbols[i].st_name;
-
-        if (strstr(name, symbol_substring) && ELF64_ST_TYPE(symbols[i].st_info) == STT_FUNC) {
-
-            LOGI("findSymbolOffsetDynsym: matched %s @ 0x%lx", name,
-                 (unsigned long) symbols[i].st_value);
-
-            return symbols[i].st_value;
-        }
-    }
-
-    LOGI("findSymbolOffsetDynsym: no match for %s", symbol_substring);
-    return 0;
+/* Chaîne terminée par un zéro à l'intérieur de sa table, sinon nullptr. */
+static const char *stringAt(const char *table, size_t tableSize, uint64_t offset) {
+    if (offset >= tableSize) return nullptr;
+    if (!memchr(table + offset, '\0', tableSize - offset)) return nullptr;
+    return table + offset;
 }
 
-static uint64_t findSymbolOffset(const std::vector<uint8_t> &elf, const char *symbol_substring) {
+static bool openElf(const uint8_t *data, size_t size, ElfView &e) {
+    if (size < sizeof(Elf64_Ehdr)) return false;
+    auto *eh = reinterpret_cast<const Elf64_Ehdr *>(data);
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64)
+        return false;
+    if (eh->e_shoff > size || eh->e_shnum > (size - eh->e_shoff) / sizeof(Elf64_Shdr))
+        return false;
+    if (eh->e_shstrndx >= eh->e_shnum)
+        return false;
 
-    LOGI("findSymbolOffset called with symbol_substring: %s", symbol_substring);
+    e.data = data;
+    e.size = size;
+    e.sh = reinterpret_cast<const Elf64_Shdr *>(data + eh->e_shoff);
+    e.shnum = eh->e_shnum;
 
-    auto *eh = reinterpret_cast<const Elf64_Ehdr *>(elf.data());
-    auto *shdr = reinterpret_cast<const Elf64_Shdr *>(
-            elf.data() + eh->e_shoff);
+    const Elf64_Shdr &names = e.sh[eh->e_shstrndx];
+    if (!inBounds(e, names)) return false;
+    e.shstr = reinterpret_cast<const char *>(data + names.sh_offset);
+    e.shstrSize = names.sh_size;
+    return true;
+}
 
-    const char *shstr = reinterpret_cast<const char *>(
-            elf.data() + shdr[eh->e_shstrndx].sh_offset);
-
-    const Elf64_Shdr *symtab = nullptr;
-    const Elf64_Shdr *strtab = nullptr;
-
-    LOGI("findSymbolOffset: parsing ELF sections");
-    for (int i = 0; i < eh->e_shnum; ++i) {
-        const char *secname = shstr + shdr[i].sh_name;
-        if (!strcmp(secname, ".symtab"))
-            symtab = &shdr[i];
-        if (!strcmp(secname, ".strtab"))
-            strtab = &shdr[i];
+/* Première section portant ce nom et entièrement contenue dans le tampon. */
+static const Elf64_Shdr *findSection(const ElfView &e, const char *name) {
+    for (size_t i = 0; i < e.shnum; ++i) {
+        const char *secname = stringAt(e.shstr, e.shstrSize, e.sh[i].sh_name);
+        if (secname && !strcmp(secname, name))
+            return inBounds(e, e.sh[i]) ? &e.sh[i] : nullptr;
     }
+    return nullptr;
+}
+
+/* Adresse (relative) de la première fonction dont le nom contient symbol_substring. */
+static uint64_t findSymbol(const ElfView &e, const char *symSection, const char *strSection,
+                           const char *symbol_substring) {
+
+    LOGI("findSymbol called with %s in %s", symbol_substring, symSection);
+
+    const Elf64_Shdr *symtab = findSection(e, symSection);
+    const Elf64_Shdr *strtab = findSection(e, strSection);
 
     if (!symtab || !strtab) {
-        LOGE("findSymbolOffset: symtab or strtab not found");
+        LOGE("findSymbol: %s or %s not found", symSection, strSection);
         return 0;
     }
-    LOGI("findSymbolOffset: found symtab and strtab");
 
-    auto *symbols = reinterpret_cast<const Elf64_Sym *>(
-            elf.data() + symtab->sh_offset);
-
-    const char *strings = reinterpret_cast<const char *>(
-            elf.data() + strtab->sh_offset);
+    auto *symbols = reinterpret_cast<const Elf64_Sym *>(e.data + symtab->sh_offset);
+    const char *strings = reinterpret_cast<const char *>(e.data + strtab->sh_offset);
 
     size_t count = symtab->sh_size / sizeof(Elf64_Sym);
 
-    LOGI("findSymbolOffset: scanning %zu symbols", count);
+    LOGI("findSymbol: scanning %zu symbols", count);
+
     for (size_t i = 0; i < count; ++i) {
-        const char *name = strings + symbols[i].st_name;
+        const char *name = stringAt(strings, strtab->sh_size, symbols[i].st_name);
 
-        if (strstr(name, symbol_substring) && ELF64_ST_TYPE(symbols[i].st_info) == STT_FUNC) {
+        if (name && strstr(name, symbol_substring) &&
+            ELF64_ST_TYPE(symbols[i].st_info) == STT_FUNC) {
 
-            LOGI("findSymbolOffset: matched symbol %s at 0x%lx", name,
-                 (unsigned long) symbols[i].st_value);
+            LOGI("findSymbol: matched %s @ 0x%lx", name, (unsigned long) symbols[i].st_value);
 
             return symbols[i].st_value;
         }
     }
 
-    LOGI("findSymbolOffset: no match found for %s", symbol_substring);
+    LOGI("findSymbol: no match for %s", symbol_substring);
     return 0;
+}
+
+static bool readWholeFile(int fd, std::vector<uint8_t> &out) {
+    size_t done = 0;
+    while (done < out.size()) {
+        ssize_t n = read(fd, out.data() + done, out.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += (size_t) n;
+    }
+    return true;
+}
+
+static void hookOne(void *target, void *replace, void **backup, const char *what) {
+    int ret = hook_func(target, replace, backup);
+    if (ret == 0)
+        LOGI("hooked %s", what);
+    else
+        LOGE("hook %s failed: %d", what, ret);
 }
 
 static bool hookLibrary(const char *libname) {
@@ -305,7 +292,8 @@ static bool hookLibrary(const char *libname) {
     }
 
     std::string path;
-    if (!getLibraryPath(libname, path)) {
+    uintptr_t base = 0;
+    if (!findModule(libname, path, base)) {
         LOGE("Failed to locate %s", libname);
         return false;
     }
@@ -318,84 +306,80 @@ static bool hookLibrary(const char *libname) {
     }
 
     struct stat st{};
-    if (fstat(fd, &st) != 0) {
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
         LOGE("hookLibrary: fstat failed");
         close(fd);
         return false;
     }
     LOGI("hookLibrary: opened file, size: %lld", (long long) st.st_size);
 
-    std::vector<uint8_t> file(st.st_size);
-    read(fd, file.data(), st.st_size);
+    std::vector<uint8_t> file((size_t) st.st_size);
+    bool complete = readWholeFile(fd, file);
     close(fd);
+    if (!complete) {
+        LOGE("hookLibrary: read failed");
+        return false;
+    }
 
-    auto *eh = reinterpret_cast<Elf64_Ehdr *>(file.data());
-    auto *shdr = reinterpret_cast<Elf64_Shdr *>(
-            file.data() + eh->e_shoff);
-
-    const char *shstr = reinterpret_cast<const char *>(
-            file.data() + shdr[eh->e_shstrndx].sh_offset);
+    ElfView elf;
+    if (!openElf(file.data(), file.size(), elf)) {
+        LOGE("hookLibrary: not a valid 64-bit ELF");
+        return false;
+    }
 
     uint64_t chk_offset = 0;
     uint64_t sdp_offset = 0;
 
-    for (int i = 0; i < eh->e_shnum; ++i) {
-        if (!strcmp(shstr + shdr[i].sh_name, ".gnu_debugdata")) {
-            LOGI("hookLibrary: found .gnu_debugdata section");
+    if (const Elf64_Shdr *debugdata = findSection(elf, ".gnu_debugdata")) {
+        LOGI("hookLibrary: found .gnu_debugdata section");
 
-            std::vector<uint8_t> compressed(file.begin() + shdr[i].sh_offset,
-                                            file.begin() + shdr[i].sh_offset + shdr[i].sh_size);
+        std::vector<uint8_t> compressed(file.begin() + debugdata->sh_offset,
+                                        file.begin() + debugdata->sh_offset + debugdata->sh_size);
 
-            std::vector<uint8_t> decompressed;
+        std::vector<uint8_t> decompressed;
+        ElfView debug;
 
-            if (decompressXZ(compressed.data(), compressed.size(), decompressed)) {
-
-                chk_offset = findSymbolOffset(decompressed, "l2c_fcr_chk_chan_modes");
-
-                sdp_offset = findSymbolOffset(decompressed, "BTA_DmSetLocalDiRecord");
-            } else {
-                LOGE("debugdata decompress failed");
-            }
-
-            break;
+        if (!decompressXZ(compressed.data(), compressed.size(), decompressed)) {
+            LOGE("debugdata decompress failed");
+        } else if (!openElf(decompressed.data(), decompressed.size(), debug)) {
+            LOGE("debugdata is not a valid 64-bit ELF");
+        } else {
+            chk_offset = findSymbol(debug, ".symtab", ".strtab", "l2c_fcr_chk_chan_modes");
+            sdp_offset = findSymbol(debug, ".symtab", ".strtab", "BTA_DmSetLocalDiRecord");
         }
     }
 
     if (!chk_offset) {
         LOGI("fallback dynsym chk");
-        chk_offset = findSymbolOffsetDynsym(file, "l2c_fcr_chk_chan_modes");
+        chk_offset = findSymbol(elf, ".dynsym", ".dynstr", "l2c_fcr_chk_chan_modes");
     }
 
     if (!sdp_offset) {
         LOGI("fallback dynsym sdp");
-        sdp_offset = findSymbolOffsetDynsym(file, "BTA_DmSetLocalDiRecord");
+        sdp_offset = findSymbol(elf, ".dynsym", ".dynstr", "BTA_DmSetLocalDiRecord");
     }
 
-    uintptr_t base = getModuleBase(libname);
     if (!base) {
-        LOGE("hookLibrary: getModuleBase failed");
+        LOGE("hookLibrary: module base not found");
         return false;
     }
 
     if (chk_offset) {
-        void *target = reinterpret_cast<void *>(base + chk_offset);
-        hook_func(target, (void *) fake_l2c_fcr_chk_chan_modes,
-                  (void **) &original_l2c_fcr_chk_chan_modes);
-        LOGI("hooked chk");
+        hookOne(reinterpret_cast<void *>(base + chk_offset), (void *) fake_l2c_fcr_chk_chan_modes,
+                (void **) &original_l2c_fcr_chk_chan_modes, "chk");
     }
 
     if (sdp_offset) {
-        void *target = reinterpret_cast<void *>(base + sdp_offset);
-        hook_func(target, (void *) fake_BTA_DmSetLocalDiRecord,
-                  (void **) &original_BTA_DmSetLocalDiRecord);
-        LOGI("hooked sdp");
+        hookOne(reinterpret_cast<void *>(base + sdp_offset), (void *) fake_BTA_DmSetLocalDiRecord,
+                (void **) &original_BTA_DmSetLocalDiRecord, "sdp");
     }
 
     return chk_offset || sdp_offset;
 }
 
+// Appelée par Vector après chaque dlopen du processus : pas de journal pour les autres bibliothèques.
 static void on_library_loaded(const char *name, void *) {
-    LOGI("on_library_loaded called with name: %s", name);
+    if (!name) return;  // dlopen(NULL, …) est légal
 
     if (strstr(name, "libbluetooth_jni.so")) {
         LOGI("Bluetooth JNI loaded");
@@ -421,4 +405,3 @@ NativeOnModuleLoaded native_init(const NativeAPIEntries *entries) {
          enableSdpHook.load(std::memory_order_relaxed));
     return on_library_loaded;
 }
-

@@ -11,7 +11,6 @@ object PodsBridge {
     var spatial = false; private set
     var setMode: (Int) -> Unit = {}
     var setSpatial: (Boolean) -> Unit = {}
-    var openPanel: () -> Unit = {}
     val listeners = LinkedHashSet<() -> Unit>()
 
     fun update(up: Boolean, mode: Int, battery: Int, spatial: Boolean) {

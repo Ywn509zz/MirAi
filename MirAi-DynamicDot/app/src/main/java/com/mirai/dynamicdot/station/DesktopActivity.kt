@@ -57,7 +57,12 @@ class DesktopActivity : Activity() {
     private lateinit var menu: LinearLayout
     private lateinit var grid: GridLayout
     private lateinit var search: EditText
-    private var apps: List<LauncherActivityInfo> = emptyList()
+
+    /** App du menu, avec son libellé lu une seule fois (le relire charge les ressources de l'app). */
+    private class App(val info: LauncherActivityInfo, val label: String) {
+        val key = label.lowercase()
+    }
+    private var apps: List<App> = emptyList()
     private var cascade = 0
     /** Apps qui ont une fenêtre ouverte sur la Station (publié par le serveur Station). */
     private var running: List<String> = emptyList()
@@ -118,6 +123,13 @@ class DesktopActivity : Activity() {
         super.onStop()
     }
 
+    // L'horloge se replanifie sans fin : sans ceci, chaque bureau fermé (fin de session)
+    // resterait en mémoire, gardé par le Looper principal.
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
     private fun readRunning() {
         val now = Settings.Global.getString(contentResolver, TASKS_KEY).orEmpty()
             .split(',').filter { it.isNotBlank() }
@@ -173,8 +185,10 @@ class DesktopActivity : Activity() {
         return bar
     }
 
+    private val clockFormat by lazy { SimpleDateFormat("EEE d MMM  HH:mm", Locale.getDefault()) }
+
     private fun tick() {
-        clock.text = SimpleDateFormat("EEE d MMM  HH:mm", Locale.getDefault()).format(Date())
+        clock.text = clockFormat.format(Date())
         ui.postDelayed({ tick() }, 10_000)
     }
 
@@ -209,13 +223,14 @@ class DesktopActivity : Activity() {
         return d
     }
 
-    private fun appIcon(info: LauncherActivityInfo, size: Int, open: Boolean): View {
+    private fun appIcon(app: App, size: Int, open: Boolean): View {
+        val info = app.info
         val frame = FrameLayout(this)
         frame.addView(ImageView(this).apply {
             setImageDrawable(icon(info))
             setPadding(dp(5), dp(5), dp(5), dp(5))
-            contentDescription = info.label
-            tooltipText = info.label
+            contentDescription = app.label
+            tooltipText = app.label
             background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(Color.TRANSPARENT) }
             setOnHoverListener { v, e ->
                 (v.background as GradientDrawable).setColor(
@@ -294,7 +309,7 @@ class DesktopActivity : Activity() {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
-            setOnEditorActionListener { _, _, _ -> filtered().firstOrNull()?.let { launch(it) }; true }
+            setOnEditorActionListener { _, _, _ -> filtered().firstOrNull()?.let { launch(it.info) }; true }
         }
         m.addView(search, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         grid = GridLayout(this).apply { columnCount = 5 }
@@ -343,15 +358,16 @@ class DesktopActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun filtered(): List<LauncherActivityInfo> {
+    private fun filtered(): List<App> {
         val q = search.text.toString().trim().lowercase()
-        return if (q.isEmpty()) apps else apps.filter { it.label.toString().lowercase().contains(q) }
+        return if (q.isEmpty()) apps else apps.filter { it.key.contains(q) }
     }
 
     private fun fillGrid() {
         grid.removeAllViews()
         val cell = dp(100)
-        for (info in filtered()) {
+        for (app in filtered()) {
+            val info = app.info
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -366,7 +382,7 @@ class DesktopActivity : Activity() {
             }
             item.addView(ImageView(this).apply { setImageDrawable(icon(info)) },
                 LinearLayout.LayoutParams(dp(44), dp(44)))
-            item.addView(label(info.label.toString(), 11.5f).apply {
+            item.addView(label(app.label, 11.5f).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(4), dp(6), dp(4), 0)
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -377,9 +393,11 @@ class DesktopActivity : Activity() {
 
     private fun loadApps() {
         val la = getSystemService(LauncherApps::class.java)
+        // Libellé lu une fois par app (le tri le relisait à chaque comparaison) ; même ordre.
         apps = la.getActivityList(null, Process.myUserHandle())
             .filter { it.componentName.packageName != packageName }
-            .sortedBy { it.label.toString().lowercase() }
+            .map { App(it, it.label.toString()) }
+            .sortedBy { it.key }
         buildDock()
         if (menu.visibility == View.VISIBLE) fillGrid()
     }
@@ -387,16 +405,16 @@ class DesktopActivity : Activity() {
     /** Dock : apps épinglées, puis (après un trait) les autres apps ouvertes. */
     private fun buildDock() {
         dockApps.removeAllViews()
-        val byPkg = apps.associateBy { it.componentName.packageName }
+        val byPkg = apps.associateBy { it.info.componentName.packageName }
         val seen = HashSet<String>()
         val shown = HashSet<String>()
         for (pkg in pinned) {
-            val info = byPkg[pkg] ?: continue
+            val app = byPkg[pkg] ?: continue
             // Une seule app par rôle (navigateur, fichiers…) : on garde la première trouvée.
             val role = pinned.indexOf(pkg).let { i -> when { i < 4 -> "web"; i < 7 -> "files"; i < 8 -> "settings"
                 i < 11 -> "sms"; i < 14 -> "photos"; else -> pkg } }
             if (!seen.add(role)) continue
-            dockApps.addView(appIcon(info, dp(46), pkg in running))
+            dockApps.addView(appIcon(app, dp(46), pkg in running))
             shown.add(pkg)
         }
         val extra = running.filter { it !in shown }.mapNotNull { byPkg[it] }

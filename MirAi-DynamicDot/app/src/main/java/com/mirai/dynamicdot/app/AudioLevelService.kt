@@ -11,6 +11,7 @@ import android.os.Message
 import android.os.Messenger
 import android.util.Log
 import com.mirai.dynamicdot.audio.Bands
+import com.mirai.dynamicdot.audio.Capture
 
 /**
  * Niveau du son joué, pour l'égaliseur du Dot, quand SystemUI n'a pas le droit de le lire
@@ -41,30 +42,19 @@ class AudioLevelService : Service() {
     private fun start() {
         if (viz != null) return
         try {
-            viz = Visualizer(0).apply {
-                captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
-            // « tel que joué » : le mode normalisé (par défaut) remet chaque capture au même niveau
-            // et écrase les temps forts — les barres restaient figées
-            try { scalingMode = Visualizer.SCALING_MODE_AS_PLAYED } catch (_: Throwable) {}
-                setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, r: Int) {}
-                    // forme d'onde brute : la FFT est faite par Bands, en précision réelle
-                    override fun onWaveFormDataCapture(v: Visualizer?, w: ByteArray?, r: Int) {
-                        val (b, loud) = bands.compute(w ?: return, r)
-                        val it = clients.iterator()
-                        while (it.hasNext()) {
-                            val m = Message.obtain(null, LEVELS).apply { data = Bundle().apply { putFloatArray("b", b); putBoolean("loud", loud) } }
-                            try { it.next().send(m) } catch (t: Throwable) { it.remove() }
-                        }
-                    }
-                }, Visualizer.getMaxCaptureRate(), true, false)
-                enabled = true
+            // capture sur le fil principal (appelé depuis inbox), comme la liste des clients
+            viz = Capture.open(bands) { b, loud ->
+                val it = clients.iterator()
+                while (it.hasNext()) {
+                    val m = Message.obtain(null, LEVELS).apply { data = Bundle().apply { putFloatArray("b", b); putBoolean("loud", loud) } }
+                    try { it.next().send(m) } catch (t: Throwable) { it.remove() }
+                }
             }
         } catch (t: Throwable) { Log.w("MiraiDot", "service égaliseur : Visualizer refusé ($t)") }
     }
 
     private fun stop() {
-        try { viz?.enabled = false; viz?.release() } catch (_: Throwable) {}
+        Capture.close(viz)
         viz = null
     }
 
