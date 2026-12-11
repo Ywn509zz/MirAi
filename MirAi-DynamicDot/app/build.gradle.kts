@@ -11,8 +11,8 @@ android {
         applicationId = "com.mirai.dynamicdot"
         minSdk = 33          // S7 LineageOS 21 = Android 14, A52 UN1CA = Android 15
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // Téléphones : arm64 seulement. Pour les VM de test (émulateurs Intel sans traduction ARM, ex. Android 13) :
         // ./gradlew :app:assembleDebug -Pmirai.abis=arm64-v8a,x86_64
         ndk { abiFilters += (findProperty("mirai.abis") as String?)?.split(",")?.map { it.trim() } ?: listOf("arm64-v8a") }

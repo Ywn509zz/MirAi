@@ -108,8 +108,8 @@ const answers = [
   [["donnee", "vie privee", "prive", "cloud", "serveur", "quitte"], "Non. Je tourne directement sur le téléphone, vos conversations et votre contexte restent sur l'appareil."],
   [["noyau", "kernel"], "MirAi utilise un noyau Linux amélioré pour chaque appareil. Il est réglé pour répartir au mieux le travail entre le processeur et la carte graphique de votre téléphone."],
   [["omoi"], "Omoi est le moteur qui me permet de comprendre le contexte : l'app ouverte, l'heure, ce que vous faites."],
-  [["dot", "dynamic", "point"], "Le Dynamic Dot est le point en haut de l'écran. Il s'étire pour la musique, les appels ou un minuteur. Il existe déjà en prototype Android, sans root."],
-  [["sortie", "quand", "date", "telecharger", "installer", "dispo"], "Pas encore de date. Le Dynamic Dot tourne déjà sur de vrais téléphones, le reste arrive par étapes. Les annonces passent par le Discord."],
+  [["dot", "dynamic", "point"], "Le Dynamic Dot est le point en haut de l'écran. Il s'étire pour la musique, les appels ou un minuteur. Il tourne déjà sur de vrais téléphones rootés."],
+  [["sortie", "quand", "date", "telecharger", "installer", "dispo"], "Le module (Dynamic Dot, Liquid Drop, AirPods) se télécharge déjà, en bas de la page, pour les téléphones rootés. Lisez l'avertissement avant. MirAi Aurora arrive ensuite, les annonces passent par le Discord."],
   [["qui es", "toi", "soma"], "Je suis Sōma, l'assistant intégré à MirAi. Je fonctionne sur l'appareil, sans connexion."],
   [["mirai", "c'est quoi", "quoi"], "MirAi est un système Android repensé : animations liquides, Dynamic Dot, une IA locale et le mode Station."],
   [["bonjour", "salut", "hello", "coucou"], "Bonjour. Que voulez-vous savoir sur MirAi ?"],
@@ -269,6 +269,14 @@ desk.querySelectorAll(".store button").forEach(b =>
 
 front(document.getElementById("w-notes"));
 syncDock();
+
+/* ---------- Animation de démarrage : pas de lecture auto si l'utilisateur limite les animations ---------- */
+const bootVideo = document.querySelector(".boot-band video");
+if (bootVideo && reduceMotion) {
+  bootVideo.autoplay = false;
+  bootVideo.pause();
+  bootVideo.controls = true;
+}
 
 /* ---------- Animations en boucle : en pause hors de l'écran ---------- */
 // Invisibles hors de l'écran, elles reprennent un peu avant d'y revenir (marge de 200 px)

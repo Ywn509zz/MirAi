@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Avertissement et mentions légales — MirAi</title>
+  <meta name="description" content="MirAi est un logiciel expérimental, fourni tel quel, sans garantie. Les risques, les précautions à prendre, la licence et les mentions légales.">
+  <link rel="icon" href="assets/logo.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;400;500&family=Varela+Round&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<a class="skip" href="#contenu">Aller au contenu</a>
+
+<header class="top">
+  <a class="brand" href="index.html" aria-label="MirAi, accueil">
+    <img src="assets/logo.jpg" alt="" width="32" height="32">
+    <span>MirAi</span>
+  </a>
+  <nav class="top-nav" aria-label="Sections">
+    <a href="index.html#dot">Dynamic Dot</a>
+    <a href="index.html#liquid-drop">Liquid Drop</a>
+    <a href="index.html#photos">Photos</a>
+    <a href="index.html#soma">Sōma</a>
+    <a href="index.html#station">Mode Station</a>
+    <a href="index.html#specs">Fiche technique</a>
+    <a href="index.html#telecharger">Télécharger</a>
+  </nav>
+  <a class="btn btn-ghost" href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">Rejoindre le Discord</a>
+</header>
+
+<main id="contenu">
+
+<section class="band legal-band">
+  <div class="legal-head">
+    <h1>Avertissement et mentions légales</h1>
+    <p class="lede">
+      MirAi est un projet perso et expérimental. Il modifie l'interface système d'un téléphone rooté.
+      Lisez cette page en entier avant d'installer quoi que ce soit.
+    </p>
+    <p class="legal-date">Mis à jour le 11 décembre 2026.</p>
+  </div>
+
+  <div class="legal">
+
+    <section aria-labelledby="l-tel">
+      <h2 id="l-tel">Logiciel expérimental, fourni «&nbsp;tel quel&nbsp;»</h2>
+      <div>
+        <p>
+          MirAi est en cours de développement. Il est fourni «&nbsp;tel quel&nbsp;», <b>sans aucune garantie</b> :
+          rien ne garantit qu'il marche, ni qu'il convienne à votre téléphone.
+        </p>
+        <p>Vous l'installez et l'utilisez <b>à vos risques</b>.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="l-risques">
+      <h2 id="l-risques">Les risques, en clair</h2>
+      <ul class="feats">
+        <li><b>Il faut un téléphone rooté.</b> Pour rooter, il faut en général déverrouiller le bootloader : cela peut <b>effacer toutes les données</b> du téléphone et <b>annuler la garantie</b> du fabricant.</li>
+        <li><b>Le téléphone peut ne plus démarrer.</b> Un module système peut le bloquer sur le logo, ou le faire redémarrer en boucle («&nbsp;bootloop&nbsp;»).</li>
+        <li><b>Vous pouvez perdre des données</b> : photos, messages, réglages.</li>
+        <li><b>Ça peut mal marcher</b> selon le modèle et la version d'Android : une fonction absente, un bug, une interface qui plante.</li>
+        <li><b>Paiement et sécurité.</b> Le root peut bloquer le paiement sans contact, certaines apps bancaires et des fonctions de sécurité. Chez Samsung, déverrouiller le bootloader désactive Knox <b>pour de bon</b>, même si vous revenez en arrière.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="l-avant">
+      <h2 id="l-avant">Avant d'installer</h2>
+      <ul class="feats">
+        <li><b>Faites une sauvegarde complète</b> (photos, contacts, messages, fichiers) sur un autre appareil ou en ligne.</li>
+        <li><b>Sachez revenir en arrière</b> avant d'en avoir besoin : dans LSPosed (ou Vector), décochez le module MirAi, puis redémarrez. Pour MirAi Aurora, désactivez ou supprimez le module dans Magisk, puis redémarrez.</li>
+        <li><b>Si le téléphone ne démarre plus</b>, démarrez-le en mode sans échec : Magisk désactive alors tous ses modules. La touche à maintenir pendant le démarrage dépend du modèle (souvent volume bas). KernelSU a aussi son mode sans échec.</li>
+        <li>Gardez sous la main le système d'origine de votre téléphone, pour pouvoir le réinstaller en dernier recours.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="l-resp">
+      <h2 id="l-resp">Responsabilité</h2>
+      <div>
+        <p>
+          L'auteur de MirAi <b>ne peut être tenu responsable d'aucun dommage</b> lié à l'installation
+          ou à l'utilisation de MirAi : perte de données, téléphone inutilisable, perte de garantie,
+          frais de réparation, etc.
+        </p>
+        <p>La licence GPL-3.0 le prévoit aussi (articles 15 et 16 : absence de garantie et limitation de responsabilité).</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="l-licence">
+      <h2 id="l-licence">Licence</h2>
+      <div>
+        <p>
+          Le code de MirAi est ouvert, sous licence <b>GPL-3.0</b> :
+          <a href="https://github.com/Ywn509zz/MirAi" target="_blank" rel="noopener">github.com/Ywn509zz/MirAi</a>.
+          Vous pouvez le lire, le modifier et le partager, à condition de garder la même licence.
+        </p>
+        <p>Certaines parties viennent d'autres projets, sous leur propre licence :</p>
+        <ul class="feats">
+          <li>le canal de contrôle des AirPods reprend <a href="https://github.com/kavishdevar/librepods" target="_blank" rel="noopener">LibrePods</a> (GPL-3.0) ;</li>
+          <li>le shader du verre liquide vient de <a href="https://github.com/QWEA0/Liquid-Glass-Android" target="_blank" rel="noopener">Liquid-Glass-Android</a> (MIT) ;</li>
+          <li>les polices Unbounded et Varela Round sont sous SIL Open Font License ;</li>
+          <li>Sōma utilise llama.cpp (MIT) ; la décompression XZ Embedded est dans le domaine public.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section aria-labelledby="l-marques">
+      <h2 id="l-marques">Marques</h2>
+      <div>
+        <p>MirAi n'est affilié ni à Apple, ni à Samsung, ni à Google.</p>
+        <p>
+          AirPods, iPhone, Face ID, Mac, One UI, Galaxy, Android et les autres noms cités sont des marques
+          de leurs propriétaires. Ils servent seulement à dire avec quoi MirAi fonctionne, ou ce qui l'inspire.
+        </p>
+      </div>
+    </section>
+
+    <section aria-labelledby="l-mentions">
+      <h2 id="l-mentions">Mentions légales</h2>
+      <div>
+        <p>
+          <b>Éditeur</b> : ce site est publié par un particulier, à titre non professionnel et sans but commercial.
+          Pour toute question : le <a href="https://discord.gg/DuTN5zA6wr" target="_blank" rel="noopener">serveur Discord</a> du projet.
+        </p>
+        <p>
+          <b>Hébergeur</b> : Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis —
+          <a href="https://vercel.com" target="_blank" rel="noopener">vercel.com</a>.
+        </p>
+        <p>Les fichiers à télécharger et le code source sont hébergés sur GitHub (GitHub, Inc.), un site tiers.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="l-donnees">
+      <h2 id="l-donnees">Données personnelles et cookies</h2>
+      <ul class="feats">
+        <li><b>Aucun cookie</b>, aucune mesure d'audience, aucun suivi publicitaire.</li>
+        <li><b>La démo de Sōma</b> répond depuis la page : ce que vous y écrivez n'est envoyé nulle part.</li>
+        <li><b>Polices</b> : les polices du site (Unbounded et Varela Round) sont chargées depuis Google Fonts. Votre navigateur contacte alors les serveurs de Google, qui reçoivent votre adresse IP.</li>
+        <li><b>Hébergeur</b> : comme tout hébergeur, Vercel reçoit des données techniques sur les visites (adresse IP, page demandée) pour faire marcher le site. Voir sa <a href="https://vercel.com/legal/privacy-policy" target="_blank" rel="noopener">politique de confidentialité</a>.</li>
+        <li><b>Liens</b> : Discord et GitHub sont des sites tiers, avec leurs propres règles.</li>
+      </ul>
+    </section>
+
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <span>MirAi, projet perso</span>
+  <a href="avertissement.html" aria-current="page">Avertissement et mentions légales</a>
+  <span>2026</span>
+</footer>
+
+</body>
+</html>
